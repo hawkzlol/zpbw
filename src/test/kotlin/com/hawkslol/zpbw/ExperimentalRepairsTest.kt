@@ -1,6 +1,5 @@
 package com.hawkslol.zpbw
 
-import com.hawkslol.zpbw.gui.*
 import com.hawkslol.zpbw.nativebridge.NativeTeleportContract
 import java.nio.file.Files
 import java.nio.file.AtomicMoveNotSupportedException
@@ -94,31 +93,14 @@ class ExperimentalRepairsTest {
         val ticket=clock.expiredTickets().single();assertEquals(2,ticket.generation)
         assertFalse(clock.claim(ticket));clock.cancel(1);assertTrue(clock.claim(ticket))
     }
-    @Test fun lagCompensationDefaultsOnAndPreservesExplicitOffAndUnknownSettings() {
-        val dir=Files.createTempDirectory("zpbw-repairs")
-        Files.writeString(dir.resolve("config.json"),"""{"enabled":true,"chainMax":5,"future":42}""")
-        val store=ZpbwSettingsStore(dir);val original=store.load()
-        assertTrue(original.experimentalRepairs)
-        assertTrue(ZpbwSettings().experimentalRepairs)
-        assertTrue(ClickGuiValues(false,false,5,20).experimentalRepairs)
-        assertTrue(ZpbwSettingsStore(Files.createTempDirectory("zpbw-fresh-lag")).load().experimentalRepairs)
-        store.saveStrict(original.copy(experimentalRepairs=false))
-        assertFalse(store.load().experimentalRepairs)
-        assertTrue(Files.readString(store.path).contains("\"future\": 42"))
-    }
     @Test fun failedAtomicTogglePreservesPriorDiskValue() {
         val dir=Files.createTempDirectory("zpbw-repairs-save");val store=ZpbwSettingsStore(dir)
-        store.saveStrict(ZpbwSettings(experimentalRepairs=false));val before=Files.readAllBytes(store.path)
+        val original=ZpbwSettings(movingChains=MovingChainMode.PREFER_MAXIMUM)
+        store.saveStrict(original);val before=Files.readAllBytes(store.path)
         val failing=ZpbwSettingsStore(dir){a,b->throw AtomicMoveNotSupportedException(a.toString(),b.toString(),"test")}
-        assertFailsWith<AtomicMoveNotSupportedException>{failing.saveStrict(ZpbwSettings(experimentalRepairs=true))}
-        assertContentEquals(before,Files.readAllBytes(store.path));assertFalse(store.load().experimentalRepairs)
-    }
-    @Test fun switchIsReachableInGeneralAndDoesNotOverlapProjectLinks() {
-        val values=ClickGuiValues(false,false,5,20)
-        val b=GuiAction.EXPERIMENTAL_REPAIRS.bounds
-        assertEquals(GuiAction.EXPERIMENTAL_REPAIRS,actionAt(GuiPage.GENERAL,values,b.x+2.0,b.y+2.0))
-        assertNotEquals(GuiAction.EXPERIMENTAL_REPAIRS,actionAt(GuiPage.BLINKWARP,values,b.x+2.0,b.y+2.0))
-        assertTrue(b.y+b.height<GuiAction.GITHUB.bounds.y)
+        assertFailsWith<AtomicMoveNotSupportedException>{failing.saveStrict(original.copy(movingChains=MovingChainMode.PREFER_NO_LAGBACK))}
+        assertContentEquals(before, Files.readAllBytes(store.path))
+        assertEquals(original,store.load())
     }
     @Test fun diagnosticSnapshotExplainsTriggerWithoutChangingTimingOrExposingIdentity() {
         val c=Any();val g=ExperimentalStallGuard<Any>();g.bind(c);g.ping(c,7,0)

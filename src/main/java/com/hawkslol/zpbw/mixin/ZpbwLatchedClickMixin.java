@@ -1,6 +1,7 @@
 package com.hawkslol.zpbw.mixin;
 import com.hawkslol.zpbw.NoSneakDelay;
 import com.hawkslol.zpbw.NativeDispatchScopes;
+import com.hawkslol.zpbw.ZpbwRuntime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Input;
@@ -20,7 +21,7 @@ public abstract class ZpbwLatchedClickMixin {
     private void zpbw$useInput(Operation<Void> original) {
         LocalPlayer p=Minecraft.getInstance().player; Input previous=null;
         NativeDispatchScopes.Action scope=NativeDispatchScopes.beginAction();
-        try { previous=NoSneakDelay.beginClick(); original.call(); }
+        try { ZpbwRuntime.traceUseEntry(); previous=NoSneakDelay.beginClick(); original.call(); }
         finally { try { NoSneakDelay.endClick(p,previous); } finally { NativeDispatchScopes.endAction(scope); } }
     }
     /** Held mining is a separate native occurrence. This scope only labels diagnostics. */

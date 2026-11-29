@@ -11,6 +11,37 @@ import java.security.MessageDigest
 import kotlin.test.*
 
 class ZpbwSettingsStoreTest {
+    @Test fun legacyChainChoicesMapToTheTwoPreferencesAndRetiredTogglesArePruned() {
+        val inputs = mapOf("wait_for_landing" to MovingChainMode.PREFER_NO_LAGBACK,
+            "off" to MovingChainMode.PREFER_MAXIMUM, "native_contact" to MovingChainMode.PREFER_MAXIMUM,
+            "unknown" to MovingChainMode.PREFER_NO_LAGBACK)
+        for ((key, expected) in inputs) {
+            val store = ZpbwSettingsStore(Files.createTempDirectory("zpbw-chain-preference"))
+            Files.writeString(store.path, """{"movingChains":"$key","experimentalRepairs":false,"hotbarRecovery":false,
+                "interruptedReplayRecovery":false,"landingMomentum":true,"outboundPrediction":false,"custom":17}""")
+            val migrated = store.loadWithResult()
+            assertFalse(migrated.normalizationPending)
+            assertEquals(expected, migrated.settings.movingChains)
+            val saved = JsonParser.parseString(Files.readString(store.path)).asJsonObject
+            assertEquals(expected.key, saved["movingChains"].asString)
+            assertEquals(17, saved["custom"].asInt)
+            assertFalse(saved["outboundPrediction"].asBoolean)
+            for (obsolete in listOf("experimentalRepairs", "hotbarRecovery", "interruptedReplayRecovery", "landingMomentum"))
+                assertFalse(saved.has(obsolete), obsolete)
+            store.saveStrict(migrated.settings.copy(movingChains = expected.next()))
+            assertEquals(expected.next(), store.load().movingChains)
+            assertEquals(expected, expected.next().next())
+        }
+    }
+
+    @Test fun absentPreferenceDefaultsToNoLagbackWithoutChangingOutboundPrediction() {
+        val store = ZpbwSettingsStore(Files.createTempDirectory("zpbw-chain-default"))
+        assertEquals(MovingChainMode.PREFER_NO_LAGBACK, store.load().movingChains)
+        Files.writeString(store.path, """{"enabled":true,"firstInstall":false,"outboundPrediction":false}""")
+        assertEquals(MovingChainMode.PREFER_NO_LAGBACK, store.load().movingChains)
+        assertFalse(store.load().outboundPrediction)
+    }
+
     @Test fun chatPreferencesDefaultToFullAndPersistIndependently() {
         val directory = Files.createTempDirectory("zpbw-chat-options")
         val store = ZpbwSettingsStore(directory)

@@ -16,6 +16,8 @@ import net.minecraft.world.item.ItemStack
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.multiplayer.MultiPlayerGameMode
+import net.minecraft.client.gui.screens.inventory.InventoryScreen
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
@@ -29,6 +31,7 @@ import net.minecraft.world.entity.PositionMoveRotation
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.Relative
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.phys.Vec3
@@ -44,6 +47,7 @@ object ZpbwRuntime {
             NativeDispatchScopes.currentSend?.id ?: NativeDispatchScopes.occurrenceId()) : Held
         data class Action(val name: String, val run: Runnable, val captureId: Long =
             NativeDispatchScopes.actionId ?: NativeDispatchScopes.occurrenceId()) : Held
+        data class InventorySwap(val run: Runnable, val captureId: Long = NativeDispatchScopes.occurrenceId()) : Held
     }
     private val chain = ChainLedger<Pending, Held>(responseContract = NativeTeleportContract.sequence)
     private val externalOwnership = PredictionOwnership()
@@ -52,8 +56,14 @@ object ZpbwRuntime {
     private var physicsRebases = 0
     private val warpTimeouts = ServerTickTimeouts<Connection>()
     private val stallGuard = ExperimentalStallGuard<Connection>()
-    private var experimentalRepairs = true
     private var outboundPrediction = true
+    private var movingChains = MovingChainMode.PREFER_NO_LAGBACK
+    private val dropGuard = ReplayDropGuard()
+    private class ReplayProgress(val owner: Pending, val epoch: Long, val authority: Pose) {
+        var motionRequests = 0
+        var requests = 0
+    }
+    private var replayProgress: ReplayProgress? = null
     private var repairRecovery = false
     private var timeoutTicks = 20
     private var firstInstall = true
@@ -115,7 +125,8 @@ object ZpbwRuntime {
     private data class WaitingInput(val name: String, val warp: Boolean, val stream: Connection,
         val player: LocalPlayer, val level: ClientLevel, val slot: Int, val item: ItemStack,
         val offhand: ItemStack, val yaw: Float, val pitch: Float, val position: Vec3,
-        val deadline: ServerTickTimeouts.Stamp, val ticks: Int, val action: Runnable, val captureId: Long =
+        val deadline: ServerTickTimeouts.Stamp, val ticks: Int, val action: Runnable, val waitForLanding: Boolean,
+        val captureId: Long =
             NativeDispatchScopes.actionId ?: NativeDispatchScopes.occurrenceId()) {
         val startedAt = deadline.pings
         val nativeStartedAt = deadline.nativeTicks
@@ -132,6 +143,8 @@ object ZpbwRuntime {
     private val events = ArrayDeque<String>()
     private val observations = ArrayDeque<Observation>()
     private val log by lazy { ZpbwLog() }
+    internal val sneakTiming = SneakUseTrace { log.record(it) }
+    private val eyeStudy = EyeHeightStudy()
     private val settingsStore by lazy { ZpbwSettingsStore(FabricLoader.getInstance().gameDir.resolve("config/zpbw")) }
 
     private data class Pending(val generation: Long, val stream: Connection, val player: LocalPlayer,
@@ -140,7 +153,9 @@ object ZpbwRuntime {
         var use: ServerboundUseItemPacket? = null, val queuedInput: Boolean = false,
         var rayTrace: com.hawkslol.zpbw.geometry.EtherwarpTrace? = null,
         val predictionContext: String, val repairStamp: ExperimentalStallGuard.Stamp? = null,
-        val outboundExperiment: Boolean = false, var outboundComparison: OutboundPredictionComparison? = null)
+        val outboundExperiment: Boolean = false, var outboundComparison: OutboundPredictionComparison? = null,
+        val movingChainsMode: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK,
+        var eyeSample: EyeHeightStudy.Sample? = null)
     private data class MismatchFollowup(val generation: Long, val initialId: Int, val target: Vec3,
                                        val started: Long, var count: Int = 0)
     private data class Observation(val stream: Connection, val target: Vec3,
@@ -180,8 +195,8 @@ object ZpbwRuntime {
             disableInRestrictedLocations = settings.disableInRestrictedLocations
             overlayOptions = settings.etherwarpOverlay
             SmoothLandings.configure(settings.smoothLandings)
-            experimentalRepairs = settings.experimentalRepairs
             outboundPrediction = settings.outboundPrediction
+            movingChains = settings.movingChains
             NoSneakDelay.configure(settings.noSneakDelay)
             mode = if (settings.enabled) Mode.REPLAY else Mode.OFF
         } catch (failure: Exception) {
@@ -223,7 +238,8 @@ object ZpbwRuntime {
 
     internal fun resetBlinkwarpToOptimizedDefaults(): Boolean {
         check(mc.isSameThread)
-        val preset = settingsSnapshot().copy(enabled = true, chainMax = 3, timeoutTicks = 8, smoothLandings = false)
+        val preset = settingsSnapshot().copy(enabled = true, chainMax = 3, timeoutTicks = 8, smoothLandings = false,
+            movingChains = MovingChainMode.PREFER_NO_LAGBACK)
         try {
             settingsStore.saveStrict(preset)
         } catch (failure: Exception) {
@@ -238,22 +254,12 @@ object ZpbwRuntime {
         }
         chain.configureMaximum(preset.chainMax)
         timeoutTicks = preset.timeoutTicks
+        movingChains = preset.movingChains
         SmoothLandings.configure(preset.smoothLandings)
-        event("BLINKWARP_DEFAULTS_APPLIED enabled=${preset.enabled} chainmax=${preset.chainMax} timeoutTicks=$timeoutTicks smoothLandings=${preset.smoothLandings}")
+        event("BLINKWARP_DEFAULTS_APPLIED enabled=${preset.enabled} chainmax=${preset.chainMax} timeoutTicks=$timeoutTicks smoothLandings=${preset.smoothLandings} movingChains=${preset.movingChains.key}")
         return true
     }
 
-    internal fun configureExperimentalRepairs(enabled: Boolean): Boolean {
-        check(mc.isSameThread)
-        try { settingsStore.saveStrict(settingsSnapshot().copy(experimentalRepairs = enabled)) }
-        catch (failure: Exception) {
-            configErrors++; event("EXPERIMENTAL_REPAIRS_SAVE_FAILED type=${failure.javaClass.simpleName}")
-            return false
-        }
-        experimentalRepairs = enabled
-        event("EXPERIMENTAL_REPAIRS enabled=$enabled pending=${chain.count}")
-        return true // An existing native recovery remains owned even when this is disabled.
-    }
     internal fun configureSmoothLandings(enabled: Boolean): Boolean {
         check(mc.isSameThread)
         try {
@@ -266,6 +272,22 @@ object ZpbwRuntime {
         SmoothLandings.configure(enabled)
         return true
     }
+
+    internal fun configureMovingChains(value: MovingChainMode): Boolean {
+        check(mc.isSameThread)
+        try { settingsStore.saveStrict(settingsSnapshot().copy(movingChains = value)) }
+        catch (failure: Exception) {
+            configErrors++; event("MOVING_CHAINS_SAVE_FAILED type=${failure.javaClass.simpleName}")
+            return false
+        }
+        movingChains = value
+        event("MOVING_CHAINS_SETTING mode=${value.key}")
+        return true
+    }
+
+    private fun waitForMovingLanding(player: LocalPlayer) =
+        movingChains == MovingChainMode.PREFER_NO_LAGBACK &&
+            chain.tail?.value?.movingChainsMode == MovingChainMode.PREFER_NO_LAGBACK && player.input.moveVector.lengthSquared() > 0
 
     internal fun configureOutboundPrediction(enabled: Boolean): Boolean {
         check(mc.isSameThread)
@@ -351,7 +373,7 @@ object ZpbwRuntime {
 
     /** Runs only at existing client-thread boundaries, after the source tick is committed. */
     private fun repairStalledPrediction() {
-        if (!experimentalRepairs || externalPredictionActive() || bypass || handling != null ||
+        if (externalPredictionActive() || bypass || handling != null ||
             chain.nativeFallback || recoveryBarrier != null) return
         val p = chain.head?.value ?: return
         val stamp = p.repairStamp ?: return
@@ -462,6 +484,39 @@ object ZpbwRuntime {
         transmittedControls.input.shift() else NoSneakDelay.sneakForPrediction()
     fun sneakEvent(detail: String) = event("NSD_$detail pending=${chain.count}")
 
+    private fun timingPlayer() = mc.player?.takeIf {
+        it === sessionPlayer && mc.level === world && mc.connection?.connection === connected
+    }
+
+    @JvmStatic fun traceSneakBinding(down: Boolean) {
+        if (timingPlayer() != null) sneakTiming.binding(down)
+    }
+
+    @JvmStatic fun traceUseEntry() {
+        if (!mc.isSameThread) return
+        val player = timingPlayer() ?: return
+        sneakTiming.click(NativeDispatchScopes.actionId, mc.options.keyShift.isDown,
+            player.input.keyPresses.shift(), transmittedControls.input.shift(), dispatchingInput != null || bypass)
+    }
+
+    private fun traceSend(packet: Packet<*>, rotationResponse: Boolean) {
+        val player = timingPlayer() ?: return
+        val replay = bypass || replayProgress != null || dispatchingInput != null
+        val sequence = when (packet) {
+            is ServerboundPlayerInputPacket -> return sneakTiming.sentInput(packet.input.shift(), replay)
+            is ServerboundMovePlayerPacket -> {
+                if (packet.hasPosition() && !replay && handling == null && !rotationResponse) sneakTiming.position()
+                return
+            }
+            is ServerboundUseItemPacket -> packet.sequence
+            is ServerboundUseItemOnPacket -> packet.sequence
+            else -> return
+        }
+        sneakTiming.use(if (packet is ServerboundUseItemPacket) "item" else "block", sequence,
+            NativeDispatchScopes.actionId, mc.options.keyShift.isDown, player.input.keyPresses.shift(),
+            transmittedControls.input.shift(), replay)
+    }
+
     /** Route armed shovel actions and valid Etherwarp block clicks into the native item ability. */
     @JvmStatic fun redirectShovelBlockUse(player: LocalPlayer, hand: InteractionHand,
                                          hit: net.minecraft.world.phys.BlockHitResult): net.minecraft.world.InteractionResult? {
@@ -498,7 +553,7 @@ object ZpbwRuntime {
         val local = mc.player ?: return false
         val level = mc.level ?: return false
         val stream = mc.connection?.connection ?: return false
-        if (experimentalRepairs && stallGuard.blocksAdmission(stream, System.nanoTime())) {
+        if (stallGuard.blocksAdmission(stream, System.nanoTime())) {
             if (chain.count == 0 || chain.nativeFallback) return false
             queuedUse = queueInput("use", false) { mc.gameMode!!.useItem(local, hand) }
             return true // Only an unfinished source commitment may postpone this native action.
@@ -551,7 +606,7 @@ object ZpbwRuntime {
             recover("invalid_dependent_prediction")
             return false // Invalid real uses remain vanilla, not manufactured successful teleports.
         }
-        val positionPending = positionReportPending()
+        val positionPending = positionReportPending() || waitForMovingLanding(local)
         if (mode == Mode.REPLAY && dispatchingInput == null && (positionPending || !chain.canAdd)) {
             queuedUse = queueInput("warp_use", true) { mc.gameMode!!.useItem(local, hand) }
             return true
@@ -580,7 +635,8 @@ object ZpbwRuntime {
         chain.add(generation, Pending(generation, stream, local, level, target, sourcePose.move,
             sourcePose, System.nanoTime(), anchor != null, queuedInput = dispatchingInput != null, rayTrace = predicted.trace,
             predictionContext = predictionContext, repairStamp = stallGuard.stamp(stream, System.nanoTime()),
-            outboundExperiment = chain.tail?.value?.outboundExperiment ?: outboundPrediction))
+            outboundExperiment = chain.tail?.value?.outboundExperiment ?: outboundPrediction,
+            movingChainsMode = chain.tail?.value?.movingChainsMode ?: movingChains))
         val budget = dispatchingInput
         if (!warpTimeouts.startAt(stream, generation, budget?.ticks ?: timeoutTicks, budget?.deadline)) {
             recover(if (budget == null) "session_transition" else "server_tick_timeout", timeout = budget?.ticks)
@@ -588,6 +644,26 @@ object ZpbwRuntime {
         }
         event("PREPARED generation=$generation pending=${chain.count} anchor=${xyz(sourcePose.move.position())} target=${xyz(target)}")
         return false // Actual vanilla use/sequence passes BEFORE previous confirmations.
+    }
+
+    @JvmStatic fun withNativeSelection(game: MultiPlayerGameMode, packet: Packet<*>, send: Runnable) {
+        if (mc.isSameThread && game === mc.gameMode) carriedSlots.withSelection(packet, send)
+        else send.run()
+    }
+
+    /** Vanilla removes from the selected stack before sending an unconditional single/all drop. */
+    @JvmStatic fun cancelUnsafeHotbarDrop(player: LocalPlayer, wholeStack: Boolean): Boolean {
+        if (!mc.isSameThread || player !== mc.player || externalPredictionActive()) return false
+        if (!dropGuard.inProtectedCallback) {
+            if (bypass || handling != null || chain.nativeFallback) return false
+            val tail = chain.tail ?: return false
+            if (!identity(tail.value)) return false
+            // Before the first source cut vanilla still owns the live action, including its original drop.
+            if (!tail.cut && !tail.value.dependent && recoveryBarrier == null) return false
+        }
+        event("INPUT_CANCELLED kind=hotbar_drop wholeStack=$wholeStack slot=${player.inventory.selectedSlot} reason=drop_requires_fresh_input")
+        notice(ZpbwMessages.plain("Item drop cancelled. Press Drop again after Blinkwarp settles."))
+        return true
     }
 
     @JvmStatic fun capture(connection: Connection, packet: Packet<*>): Boolean {
@@ -633,6 +709,14 @@ object ZpbwRuntime {
             return false // Exactly this original source TickEnd passes once before local prediction.
         }
         val fastAction = tail.cut && FastActionPolicy.retains(packet)
+        val nativeSelection = fastAction && packet is ServerboundSetCarriedItemPacket &&
+            packet.slot == tail.value.player.inventory.selectedSlot && carriedSlots.takeSelection(packet)
+        // Movement does not depend on the held item. An older click or inventory operation may.
+        if (nativeSelection && !chain.hasActions && waitingInputs.isEmpty() && dispatchingInput == null &&
+            !queuedUse && !recoveryResumePending) {
+            event("NATIVE_SLOT_SELECTION generation=${tail.generation} slot=${tail.value.player.inventory.selectedSlot}")
+            return false
+        }
         if (fastAction || packet is ServerboundMovePlayerPacket || packet is ServerboundClientTickEndPacket ||
             packet is ServerboundPlayerInputPacket || packet is ServerboundPlayerCommandPacket || NativePacketSemantics.swing(packet)) {
             try {
@@ -653,6 +737,11 @@ object ZpbwRuntime {
     /** Only reached after the real send delegate; cancelled capture never reaches it. */
     @JvmStatic fun beforeSendDelegate(connection: Connection, packet: Packet<*>) {
         if (connection !== connected) return
+        if (mc.isSameThread) replayProgress?.let { progress ->
+            progress.requests++
+            if (packet is ServerboundMovePlayerPacket || packet is ServerboundClientTickEndPacket ||
+                packet is ServerboundPlayerInputPacket || packet is ServerboundAcceptTeleportationPacket) progress.motionRequests++
+        }
         if (mc.isSameThread && packet is ServerboundUseItemPacket && packet.hand == InteractionHand.MAIN_HAND &&
             !bypass && handling == null) {
             val pending = chain.tail?.takeIf { !it.cut }?.value
@@ -670,6 +759,16 @@ object ZpbwRuntime {
                 comparison.selected?.let { selected ->
                     pending.target = selected.landingFeetPosition!!.add(0.0, LANDING_HEIGHT_OFFSET, 0.0)
                     pending.rayTrace = selected.trace
+                    val trace = selected.trace
+                    if (trace != null && !pending.queuedInput && pending.player.deltaMovement.y > 0 &&
+                        kotlin.math.abs(trace.eyeHeight - 1.27) < 0.00001) {
+                        sneakTiming.atUse(NativeDispatchScopes.actionId)?.let { click ->
+                            val alternate = try { EtherwarpPredictor.standingEyeAtUse(trace) }
+                                catch (_: RuntimeException) { null }
+                            pending.eyeSample = eyeStudy.capture(pending.generation, packet.sequence, click,
+                                pending.player.pose.name, pending.target, alternate, LANDING_HEIGHT_OFFSET)
+                        }
+                    }
                 }
                 event("OUTBOUND_PREDICTION_SAMPLE generation=${pending.generation} sequence=${packet.sequence} " +
                     "local=$local sent=$sent yaw=${packet.yRot} pitch=${packet.xRot} " +
@@ -688,6 +787,7 @@ object ZpbwRuntime {
             settlementSample.sent(kind(packet))
         // Include bypass replay and genuine native responses, but never retained packets.
         transmittedControls.sent(packet)
+        traceSend(packet, rotationResponse)
         NativeTeleportContract.combinedAcknowledgement(packet)?.let { acknowledged ->
             val position = acknowledged.position!!
             sentRotation = acknowledged.yaw!! to acknowledged.pitch!!
@@ -695,7 +795,7 @@ object ZpbwRuntime {
             transmittedCollisions.combinedAcknowledgement()
             event("NATIVE_ACK_POSE kind=${acknowledged.step} xyz=${xyz(position)} collision=server_derived_false_false")
         }
-        if (packet is ServerboundSetCarriedItemPacket) carriedSlots.sent(packet.slot)
+        if (packet is ServerboundSetCarriedItemPacket) carriedSlots.sent(packet.slot, mc.gameMode)
         if (packet is ServerboundMovePlayerPacket) transmittedPosition.movementRequested(packet.hasPosition())
         if (packet is ServerboundMovePlayerPacket && packet.hasRotation())
             sentRotation = packet.getYRot(0f) to packet.getXRot(0f)
@@ -798,8 +898,6 @@ object ZpbwRuntime {
         SmoothLandings.begin(p.player, LANDING_HEIGHT_OFFSET)
         prepareReplayLook(p.player)
         if (p.dependent) {
-            // Position changes and discarded speculative ticks do not advance collision history.
-            // Resume the same source state that the server received before the genuine teleport.
             p.player.setOnGround(p.sourcePose.ground); p.player.horizontalCollision = p.sourcePose.horizontal
             p.player.verticalCollision = p.sourcePose.vertical; p.player.verticalCollisionBelow = p.sourcePose.below
         }
@@ -958,6 +1056,16 @@ object ZpbwRuntime {
         val decision = ConfirmationPolicy.inspect(p.source, p.target, absolute, packet.relatives())
         val exact = decision.canReplay
         val identityValid = identity(p)
+        p.eyeSample?.let { sample ->
+            p.eyeSample = null
+            val excluded = when {
+                !identityValid || p.use?.sequence != sample.sequence -> "identity"
+                !entry.cut || duplicate || chain.count != 1 || recoveryBarrier != null -> "ambiguous_ownership"
+                !decision.finite || !decision.supportedFlags || !decision.zeroVelocity -> "correction"
+                else -> null
+            }
+            eyeStudy.observe(sample, absolute.position(), excluded)
+        }
         warpTimeouts.cancel(p.generation) // Also covers main-thread/direct handler delivery.
         event("CONFIRMATION_CHECK generation=${p.generation} id=${packet.id()} positionMatch=${decision.positionMatches} zeroVelocity=${decision.zeroVelocity} rotationMatch=${decision.rotationMatches} finite=${decision.finite} supportedFlags=${decision.supportedFlags} sourceYaw=${p.source.yRot()} sourcePitch=${p.source.xRot()} actualYaw=${absolute.yRot()} actualPitch=${absolute.xRot()} actualVelocity=${xyz(absolute.deltaMovement())} reason=${decision.reason}")
         if (identityValid && entry.cut && !duplicate && decision.motionCorrection) {
@@ -1079,7 +1187,7 @@ object ZpbwRuntime {
             try {
                 val held = if (h.repairResponse) chain.settle(p.generation, packet.id(), nativeRecovery = true)
                     else chain.settle(p.generation, packet.id())
-                if (!h.transportRecovery && chain.count == 0 && experimentalRepairs &&
+                if (!h.transportRecovery && chain.count == 0 &&
                     p.repairStamp?.let { stallGuard.stale(connection, it, System.nanoTime()) } == true) {
                     // A slow native handler can cross the age limit after beforeGenuine.
                     // Its genuine response is already complete; keep that actual pose, and
@@ -1118,16 +1226,52 @@ object ZpbwRuntime {
                         "advanced=${xyz(h.advanced!!.move.position())} held=${held.size} " +
                         "firstMove=${held.filterIsInstance<Held.Wire>().firstOrNull { it.packet is ServerboundMovePlayerPacket }?.let { kind(it.packet) } ?: "none"}")
                 }
+                val previousProgress = replayProgress
+                val progress = if (held.any { it is Held.Action })
+                    ReplayProgress(p, epoch, Pose.of(p.player)) else null
                 h.advanced!!.restore(p.player)
+                val replaySender = mc.gameMode
+                var attempted = 0
+                var requestsBeforeEntry = 0
                 bypass = true
-                try { for (original in held) when (original) {
-                    is Held.Wire -> p.stream.send(original.packet)
-                    is Held.Action -> {
-                        event("ACTION_CAPTURE_RUN_BEGIN kind=${original.name} capture=${original.captureId}")
-                        try { original.run.run(); event("FAST_ACTION_EXECUTED kind=${original.name} capture=${original.captureId} effect=not_measured") }
-                        finally { event("ACTION_CAPTURE_RUN_END kind=${original.name} capture=${original.captureId}") }
+                replayProgress = progress
+                try {
+                    while (attempted < held.size) {
+                        requestsBeforeEntry = progress?.requests ?: 0
+                        when (val original = held[attempted++]) {
+                            is Held.Wire -> p.stream.send(original.packet)
+                            is Held.InventorySwap -> original.run.run()
+                            is Held.Action -> {
+                                event("ACTION_CAPTURE_RUN_BEGIN kind=${original.name} capture=${original.captureId}")
+                                try { original.run.run(); event("FAST_ACTION_EXECUTED kind=${original.name} capture=${original.captureId} effect=not_measured") }
+                                finally { event("ACTION_CAPTURE_RUN_END kind=${original.name} capture=${original.captureId}") }
+                            }
+                        }
                     }
-                } } finally { bypass = false }
+                } catch (failure: RuntimeException) {
+                    val failed = held[attempted - 1]
+                    val remaining = held.subList(attempted, held.size)
+                    val kind = if (failed is Held.Wire) failed.packet.javaClass.simpleName else "action"
+                    event("REPLAY_INTERRUPTED generation=${p.generation} kind=$kind type=${failure.javaClass.simpleName} " +
+                        "attempted=$attempted remaining=${remaining.size} unattemptedMenuClicks=${remaining.count { it is Held.InventorySwap || it is Held.Wire && it.packet is ServerboundContainerClickPacket }}")
+                    if (failed is Held.Action && progress != null && progress.requests == requestsBeforeEntry &&
+                        identity(p) && !externalPredictionActive()) {
+                        dispatchIndependentSwap(remaining)
+                    }
+                    if (identity(p) && !externalPredictionActive() && replaySender != null && replaySender === mc.gameMode) {
+                        val accessor = replaySender as ZpbwGameModeAccessor
+                        val selected = p.player.inventory.selectedSlot
+                        val cached = accessor.`zpbw$getCarriedIndex`()
+                        val failedSlot = ((failed as? Held.Wire)?.packet as? ServerboundSetCarriedItemPacket)?.slot
+                        val hasSelection = remaining.any { it is Held.Wire &&
+                            (it.packet as? ServerboundSetCarriedItemPacket)?.slot == selected }
+                        val base = carriedSlots.interruptedBase(p.stream, replaySender, selected, cached, failedSlot, hasSelection)
+                        if (base != null) accessor.`zpbw$setCarriedIndex`(base)
+                        event("RECOVERY_HOTBAR_CACHE generation=${p.generation} selected=$selected cached=$cached " +
+                            "unattemptedSelection=$hasSelection restoredBase=${base ?: "none"}")
+                    }
+                    throw failure
+                } finally { replayProgress = previousProgress; bypass = false }
                 replayed++
                 event("SETTLED generation=${p.generation} id=${packet.id()} replayed=${held.size} pending=${chain.count} pose=${xyz(p.player.position())}")
             } catch (_: RuntimeException) { recover("settle_failed", restore = false, actual = mc.player?.position()); mc.player?.let(::rebaseSender) }
@@ -1221,7 +1365,9 @@ object ZpbwRuntime {
         }
         waitingInputs.addLast(WaitingInput(name, warp, stream, player, level, player.inventory.selectedSlot,
             player.mainHandItem.copy(), player.offhandItem.copy(), player.yRot, player.xRot, player.position(),
-            stamp, timeoutTicks, action))
+            stamp, timeoutTicks, dropGuard.capture(action), waitForLanding = warp && waitForMovingLanding(player)))
+        if (waitingInputs.last().waitForLanding)
+            event("MOVING_CHAIN_WAIT pending=${chain.count} capture=${waitingInputs.last().captureId}")
         event("INPUT_QUEUED kind=$name pending=${chain.count} queued=${waitingInputs.size} deadlineTicks=$timeoutTicks capture=${waitingInputs.last().captureId}")
         return true
     }
@@ -1267,6 +1413,7 @@ object ZpbwRuntime {
         if (handling != null || bypass || dispatchingInput != null || inputDispatchedThisTick) return
         val next = waitingInputs.firstOrNull() ?: return
         if (next.warp && positionReportPending()) return
+        if (next.warp && chain.count > 0 && (next.waitForLanding || waitForMovingLanding(next.player))) return
         if (!chain.canDispatch(next.warp)) return
         val player = next.player
         val mobile = MiningInputPolicy.isMining(next.name) || next.name in setOf("warp_use", "warp_click", "use", "use_click", "offhand_use", "entity_attack_click", "entity_use_click")
@@ -1325,7 +1472,7 @@ object ZpbwRuntime {
             EtherwarpPredictor.predictCurrentEtherwarpForRotation(player.yRot, player.xRot, chain.tail?.value?.target,
                 sneakingOverride = NoSneakDelay.sneakForPrediction())?.succeeded == true
         val positionPending = warpClick && positionReportPending()
-        if (warpClick && !positionPending && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false
+        if (warpClick && !positionPending && !waitForMovingLanding(player) && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false
         val main = player.mainHandItem.copy()
         val off = player.offhandItem.copy()
         val state = block?.let { level.getBlockState(it.blockPos) }
@@ -1519,6 +1666,58 @@ object ZpbwRuntime {
         })
     }
 
+    /** Hold the native inventory action before vanilla mutates the two displayed stacks. */
+    @JvmStatic fun deferInventorySwap(game: MultiPlayerGameMode, player: Player, menuId: Int, index: Int, button: Int): Boolean {
+        if (!mc.isSameThread || bypass || handling != null || chain.nativeFallback ||
+            recoveryBarrier != null || externalPredictionActive()) return false
+        val tail = chain.tail ?: return false
+        val owner = tail.value
+        if (!tail.cut || !identity(owner) || player !== owner.player || game !== mc.gameMode || button !in 0..8) return false
+        val screen = mc.gui.screen() as? InventoryScreen ?: return false
+        val menu = player.inventoryMenu
+        val inventory = player.inventory
+        if (menu !== player.containerMenu || menu.containerId != menuId || !menu.carried.isEmpty) return false
+        val source = menu.slots.getOrNull(index) ?: return false
+        if (source.container !== inventory || source.containerSlot !in 0..35 || source.containerSlot == button) return false
+        val sourceStack = source.item.copy()
+        val targetStack = inventory.getItem(button).copy()
+        val revision = menu.stateId
+        val click = Held.InventorySwap(Runnable {
+            val current = identity(owner) && game === mc.gameMode && !externalPredictionActive() &&
+                screen === mc.gui.screen() && menu === player.containerMenu && menu.stateId == revision &&
+                menu.carried.isEmpty && ItemStack.matches(source.item, sourceStack) && ItemStack.matches(inventory.getItem(button), targetStack)
+            if (current) {
+                event("ACTION_INVENTORY_SWAP_DISPATCH generation=${owner.generation}")
+                game.handleContainerInput(menuId, index, button, ContainerInput.SWAP, player)
+            }
+            else event("INPUT_CANCELLED kind=inventory_swap reason=menu_or_stacks_changed")
+        })
+        try {
+            chain.retain(click, action = true)
+            event("ACTION_INVENTORY_SWAP_HELD capture=${click.captureId} generation=${owner.generation}")
+        } catch (_: IllegalStateException) { recover("action_buffer_limit") }
+        return true
+    }
+
+    /** A single still-valid UI intent can finish if no earlier unsent operation can mutate its inventory.
+     * The action that threw is excluded, and the caller has established that it attempted no native send. */
+    private fun dispatchIndependentSwap(remaining: List<Held>) {
+        val swap = remaining.filterIsInstance<Held.InventorySwap>().singleOrNull() ?: return
+        for (entry in remaining) {
+            if (entry === swap) {
+                try { swap.run.run() }
+                catch (failure: RuntimeException) { event("INVENTORY_SWAP_FAILED type=${failure.javaClass.simpleName}") }
+                return
+            }
+            if (entry !is Held.Wire) return
+            when (entry.packet) {
+                is ServerboundSetCarriedItemPacket, is ServerboundMovePlayerPacket,
+                is ServerboundClientTickEndPacket, is ServerboundPlayerInputPacket -> Unit
+                else -> return
+            }
+        }
+    }
+
     @JvmStatic fun deferAction(name: String, action: Runnable): Boolean {
         if (externalPredictionActive()) return false
         if (bypass || dispatchingInput != null || !mc.isSameThread) return false
@@ -1532,6 +1731,7 @@ object ZpbwRuntime {
         val accessor = gameMode as ZpbwGameModeAccessor
         val pose = Pose.of(player)
         val slot = player.inventory.selectedSlot
+        val replayAction = dropGuard.capture(action)
         try {
             // This vanilla method creates any required slot packet BEFORE the deferred action.
             accessor.`zpbw$syncCarriedItem`()
@@ -1539,12 +1739,37 @@ object ZpbwRuntime {
                 val advanced = Pose.of(player)
                 val currentSlot = player.inventory.selectedSlot
                 val carried = accessor.`zpbw$getCarriedIndex`()
+                val progress = replayProgress
+                val requestsAtEntry = progress?.motionRequests
+                var resume = advanced
                 try {
                     pose.restore(player); player.inventory.setSelectedSlot(slot)
                     accessor.`zpbw$setCarriedIndex`(slot)
-                    action.run()
+                    replayAction.run()
+                } catch (failure: RuntimeException) {
+                    if (progress != null && replayProgress === progress &&
+                        progress.owner === tail.value && progress.epoch == epoch && identity(tail.value) &&
+                        !externalPredictionActive() && player.isAlive && !player.isPassenger &&
+                        progress.motionRequests == requestsAtEntry && player.position() == pose.move.position() &&
+                        player.deltaMovement == pose.move.deltaMovement()) {
+                        val anchor = if (progress.motionRequests == 0) progress.authority else {
+                            // Only a complete prefix reaching this very callback's captured position is usable.
+                            val last = transmittedPosition.position
+                            pose.takeIf { last != null && it.move.position() == Vec3(last.x, last.y, last.z) }
+                        }
+                        // A stationary vertical landing settle is a separate native behavior.
+                        // Only discard horizontal walking that belonged to the abandoned suffix.
+                        if (anchor != null && anchor.ground && advanced.ground &&
+                            (anchor.move.position().x != advanced.move.position().x ||
+                                anchor.move.position().z != advanced.move.position().z)) {
+                            resume = anchor.copy(move = PositionMoveRotation(anchor.move.position(), anchor.move.deltaMovement(),
+                                advanced.move.yRot(), advanced.move.xRot()), yawOld = advanced.yawOld, pitchOld = advanced.pitchOld)
+                            event("RECOVERY_ACTION_POSE generation=${tail.generation} origin=${if (progress.motionRequests == 0) "native_handler" else "completed_prefix"} pose=${xyz(anchor.move.position())} velocity=${xyz(anchor.move.deltaMovement())}")
+                        }
+                    }
+                    throw failure
                 } finally {
-                    advanced.restore(player); player.inventory.setSelectedSlot(currentSlot)
+                    resume.restore(player); player.inventory.setSelectedSlot(currentSlot)
                     accessor.`zpbw$setCarriedIndex`(carried)
                 }
             })
@@ -1578,6 +1803,7 @@ object ZpbwRuntime {
         externalOwnership.bind(null, null, null)
         NoSneakDelay.reset()
         epoch++; warpTimeouts.bind(null); stallGuard.bind(null); repairRecovery = false
+        sneakTiming.reset(epoch)
         chain.clear(); observations.clear(); handling = null; nativeRotation = null; teleportIds.clear()
         connected = null; world = null; sessionPlayer = null; sentRotation = null
         transmittedCollisions.reset()
@@ -1587,7 +1813,7 @@ object ZpbwRuntime {
         mismatchFollowup = null
         event("DISCONNECT cleared=true enabled=${mode == Mode.REPLAY}")
     }
-    fun status() = "${if (mode == Mode.REPLAY) "on" else "off"}; orderedActions=true, nsd=${NoSneakDelay.enabled}, experimentalRepairs=$experimentalRepairs, outboundPrediction=$outboundPrediction, pending=${chain.count}/${chain.maximum}, timeoutTicks=$timeoutTicks, recoverySuspended=${recoveryFence.isSuspended(connected)}, drainProved=$recoveryAdmissionReady, recoveryReason=${recoveryFence.reason(connected) ?: "none"}, retained=${chain.size}, genuine=$realTeleports, observedMatches=$observed, settled=$replayed, fallbacks=$failed, motionCorrections=$motionCorrections, physicsRebases=$physicsRebases, logDrops=${log.dropped.get()}, logErrors=${log.errors.get()}, configErrors=$configErrors; remote acceptance not measured"
+    fun status() = "${if (mode == Mode.REPLAY) "on" else "off"}; orderedActions=true, nsd=${NoSneakDelay.enabled}, outboundPrediction=$outboundPrediction, movingChains=${movingChains.key}, pending=${chain.count}/${chain.maximum}, timeoutTicks=$timeoutTicks, recoverySuspended=${recoveryFence.isSuspended(connected)}, drainProved=$recoveryAdmissionReady, recoveryReason=${recoveryFence.reason(connected) ?: "none"}, retained=${chain.size}, genuine=$realTeleports, observedMatches=$observed, settled=$replayed, fallbacks=$failed, motionCorrections=$motionCorrections, physicsRebases=$physicsRebases, logDrops=${log.dropped.get()}, logErrors=${log.errors.get()}, configErrors=$configErrors; remote acceptance not measured"
 
     private fun physicsState(player: LocalPlayer): List<Double> = listOf(
         Attributes.MOVEMENT_SPEED, Attributes.GRAVITY, Attributes.JUMP_STRENGTH,
@@ -1657,9 +1883,10 @@ object ZpbwRuntime {
         return "ZPBW troubleshooting report v1\n" +
             "Version: ${ZpbwClient.version}\nCaptured: ${java.time.Instant.now()}\n" +
             "Platform: ${bounded(System.getProperty("os.name", "unknown"))}; Java: ${bounded(System.getProperty("java.version", "unknown"))}\n" +
-            "Session: $environment; Minecraft: ${NativeIdentity.TARGET}\nSettings: enabled=${mode == Mode.REPLAY}, noSneakDelay=${NoSneakDelay.enabled}, chainMax=${chain.maximum}, timeoutTicks=$timeoutTicks, experimentalRepairs=$experimentalRepairs, outboundPrediction=$outboundPrediction, firstInstall=$firstInstall, reducedChatLogs=$reducedChatLogs, disableChatLogs=$disableChatLogs\n" +
-            "State: ${status()}\nRecovery: ${recoveryFence.diagnostics(connected)} queued=${waitingInputs.size} inputBoundaryPending=$recoveryResumePending\nServer lag compensation: enabled=$experimentalRepairs nativeFallback=${chain.nativeFallback} repairRecovery=$repairRecovery ${stallGuard.diagnostics(connected, System.nanoTime(), chain.head?.value?.repairStamp)}\nUpdate check: ${updateChecker.status}\nMods: $mods\n" +
-            "Contains local positions, timings and mod versions. No chat, server address, account details or raw packet payloads are collected.\n\n" + log.snapshot()
+            "Session: $environment; Minecraft: ${NativeIdentity.TARGET}\nSettings: enabled=${mode == Mode.REPLAY}, noSneakDelay=${NoSneakDelay.enabled}, chainMax=${chain.maximum}, timeoutTicks=$timeoutTicks, outboundPrediction=$outboundPrediction, movingChains=${movingChains.key}, firstInstall=$firstInstall, reducedChatLogs=$reducedChatLogs, disableChatLogs=$disableChatLogs\n" +
+            "State: ${status()}\nRecovery: ${recoveryFence.diagnostics(connected)} queued=${waitingInputs.size} inputBoundaryPending=$recoveryResumePending\nServer lag compensation: nativeFallback=${chain.nativeFallback} repairRecovery=$repairRecovery ${stallGuard.diagnostics(connected, System.nanoTime(), chain.head?.value?.repairStamp)}\nUpdate check: ${updateChecker.status}\nMods: $mods\n" +
+            "Contains local positions, timings and mod versions. No chat, server address, account details or raw packet payloads are collected.\n\n" +
+            eyeStudy.report() + "\n\n" + log.snapshot()
     }
     private fun attach(stream: Connection? = mc.connection?.connection) {
         // A temporarily absent PLAY listener, or a stale handler's Connection, is
@@ -1668,6 +1895,7 @@ object ZpbwRuntime {
             event("RECOVERY_PREDICTION_RESUMED freshConnection=true")
         carriedSlots.bind(stream)
         if (stream !== connected || mc.level !== world || mc.player !== sessionPlayer) {
+            carriedSlots.invalidateSender()
             SmoothLandings.clear()
             connected?.let(NativeDispatchScopes::clear)
             externalOwnership.bind(null, null, null)
@@ -1676,6 +1904,7 @@ object ZpbwRuntime {
             if (chain.pendingSnapshot().any { it.value.use != null })
                 suspendRecoveryPrediction(connected, "session_changed_with_issued_use")
             epoch++; warpTimeouts.bind(stream); stallGuard.bind(stream); repairRecovery = false
+            sneakTiming.reset(epoch)
             chain.clear(); observations.clear(); handling = null; nativeRotation = null
             teleportIds.bind(stream, mc.level) // Clears on world-only changes too, with the same TCP connection.
             connected = stream; world = mc.level; sessionPlayer = mc.player; sentRotation = null
@@ -1706,7 +1935,7 @@ object ZpbwRuntime {
     }
     internal fun settingsSnapshot() = ZpbwSettings(mode == Mode.REPLAY, NoSneakDelay.enabled, timeoutTicks,
         firstInstall, chain.maximum, reducedChatLogs, disableChatLogs, disableInRestrictedLocations, overlayOptions,
-        SmoothLandings.enabled, experimentalRepairs, outboundPrediction)
+        SmoothLandings.enabled, outboundPrediction, movingChains)
     private fun saveSettings(): Boolean = try {
         settingsStore.save(settingsSnapshot()); true
     } catch (failure: Exception) {

@@ -12,11 +12,13 @@ The mod has been tested in a local server lab across different latencies, chaine
 
 Use `/zpbw` to open settings or `/zpbw help` to see the available commands.
 
-**General > Server Lag Compensation (Experimental)** is enabled by default. Explicit saved OFF choices are preserved. It temporarily returns to native movement when Ping delivery stalls for 500 ms or an issued prediction remains unresolved for 750 ms. Abandoned movement history is discarded; genuine teleport handlers and acknowledgements still run. Prediction resumes after real authority and fresh input synchronize. This separate guard does not change `/zpbw timeout`, and can fall back on genuinely high latency too.
+**Blinkwarp → Etherwarps While Moving** has two choices. **Prefer No Lagback** queues moving follow-ups until the previous landing confirms. **Prefer Maximum Etherwarps** allows moving warps to overlap up to your configured chain maximum and may cause rubberbanding. Both choices allow the configured overlap while stationary. Reset to Optimized Defaults selects Prefer No Lagback.
+
+Server lag compensation and hotbar and replay recovery run automatically. Outbound Prediction remains configurable in General.
 
 ## Installation
 
-Download **[ZPBW 1.0.4](https://github.com/hawkzlol/zpbw/releases/tag/1.0.4)** from GitHub Releases. If you're on a 1.0.4 prerelease, use this link to install the stable build.
+Download **[ZPBW 1.0.5](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.5)** from GitHub Releases.
 
 ZPBW is a client-side Fabric mod for **Minecraft Java 26.2 and 26.3**, requiring **Java 25**, **Fabric API** and **Fabric Language Kotlin 1.13.13+kotlin.2.4.10 or newer**.
 
@@ -24,8 +26,8 @@ Choose exactly one matching JAR:
 
 | Minecraft | Download | Minimum Fabric Loader | Minimum Fabric API |
 | --- | --- | --- | --- |
-| 26.2 | `zpbw-mc26.2-1.0.4.jar` | 0.19.3 | 0.155.2+26.2 |
-| 26.3 | `zpbw-mc26.3-1.0.4.jar` | 0.19.5 | 0.165.0+26.3 |
+| 26.2 | `zpbw-mc26.2-1.0.5.jar` | 0.19.3 | 0.155.2+26.2 |
+| 26.3 | `zpbw-mc26.3-1.0.5.jar` | 0.19.5 | 0.165.0+26.3 |
 
 Put the matching JAR and dependencies in `mods`, removing the previous standalone ZPBW JAR. Keep your configuration. Prediction and NoSneakDelay default to off on a fresh installation. Blackwell is not required.
 
@@ -41,7 +43,7 @@ Every setting below is saved between sessions.
 | `/zpbw nosneakdelay` or `/zpbw nsd` | Toggles NoSneakDelay. Add `on` or `off` to set it explicitly. |
 | `/zpbw timeout <ticks>` | Sets the timeout for new warps. Values are clamped to 2–20; the default is 20. |
 | `/zpbw chainmax [value]` | Shows the overlap limit, or saves a signed integer clamped to 1–5 (default 5). |
-| `/zpbw logs` | Copies session troubleshooting information to your clipboard, or prints it to the game console if clipboard access fails. |
+| `/zpbw logs` | Copies the report and saves it to `logs/zpbw/latest.txt` in your Minecraft instance. Click **Open report** in chat to view it. If copying fails, the full report also appears in the game console. |
 
 Under General, **Reduced Chat Logs** shows a short message for destination mismatches. **Disable Chat Logs** mutes all automatic ZPBW chat messages and takes precedence over reduced mode. Command replies and debug exports remain available.
 
@@ -77,7 +79,7 @@ With Java 25 installed:
 python tools/verify_dual_native.py
 ```
 
-This tree builds 1.0.4 independently for Minecraft Java 26.2 and 26.3 using Java 25. The command cleans, tests, builds and validates both native roots, then collects a matching immutable pair under `artifacts/native-pairs/<run-id>/`. Install only the JAR matching your exact Minecraft version. The build tool labels a freshly collected pair **BUILT_UNQUALIFIED** until it is tested in game. See [native build and validation](docs/dual-native-1.0.3.md).
+This tree builds 1.0.5 independently for Minecraft Java 26.2 and 26.3 using Java 25. The command cleans, tests, builds and validates both native roots, then collects a matching immutable pair under `artifacts/native-pairs/<run-id>/`. Install only the JAR matching your exact Minecraft version. The build tool labels a freshly collected pair **BUILT_UNQUALIFIED** until it is tested in game. See [native build and validation](docs/dual-native-1.0.3.md).
 
 See [validation and known limitations](docs/validation-1.0.3.md) for the release checks. Compilation alone is not functional verification.
 

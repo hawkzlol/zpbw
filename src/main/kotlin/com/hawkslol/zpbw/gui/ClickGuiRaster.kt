@@ -18,7 +18,7 @@ internal data class ClickGuiFrame(
     val focus: GuiAction? = null,
     val notice: String? = null,
     val warning: Boolean = false,
-    val picker: GuiPicker = GuiPicker()
+    val picker: GuiPicker = GuiPicker(), val scroll: Int = 0
 )
 
 /** Paint the same antialiased pixels in Minecraft and the offline layout tests. */
@@ -41,7 +41,7 @@ internal object ClickGuiRaster {
             graphics.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON)
             graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
             ClickGuiView.draw(Canvas(graphics), frame.page, frame.values, frame.version, frame.hover, frame.focus,
-                frame.notice, frame.warning, frame.picker)
+                frame.notice, frame.warning, frame.picker, frame.scroll)
         } finally {
             graphics.dispose()
         }
@@ -51,6 +51,14 @@ internal object ClickGuiRaster {
     private fun loadFont(name: String) = resource("font/$name.ttf").use { Font.createFont(Font.TRUETYPE_FONT, it) }
 
     private class Canvas(private val graphics: Graphics2D) : ClickGuiCanvas {
+        override fun pane(clip: GuiRect, offset: Int, draw: ClickGuiCanvas.() -> Unit) {
+            val content = graphics.create() as Graphics2D
+            try {
+                content.clipRect(clip.x, clip.y, clip.width, clip.height)
+                content.translate(0, -offset)
+                Canvas(content).draw()
+            } finally { content.dispose() }
+        }
         override fun box(rect: GuiRect, color: Int, radius: Int) {
             graphics.color = Color(color, true)
             if (radius == 0) graphics.fillRect(rect.x, rect.y, rect.width, rect.height)

@@ -19,11 +19,13 @@
     "ZpbwMinecraftAccessor",
     "ZpbwEntityClickMixin",
     "ZpbwSneakMixin",
+    "ZpbwSneakBindingTraceMixin",
     "ZpbwSneakSampleMixin",
     "ZpbwInputAccessor",
     "ZpbwLatchedInputMixin",
     "ZpbwLatchedClickMixin",
     "ZpbwLatchedGameModeMixin",
+    "ZpbwHotbarDropMixin",
     "ZpbwRecoveryMotionMixin",
     "ZpbwAuthoritativeMotionMixin"
   ],

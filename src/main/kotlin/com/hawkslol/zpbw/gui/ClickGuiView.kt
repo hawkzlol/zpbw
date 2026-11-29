@@ -1,5 +1,6 @@
 package com.hawkslol.zpbw.gui
 
+import com.hawkslol.zpbw.MovingChainMode
 import com.hawkslol.zpbw.overlay.EtherwarpOptions
 import com.hawkslol.zpbw.overlay.EtherwarpSoundTiming
 import java.awt.Color
@@ -7,6 +8,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal interface ClickGuiCanvas {
+    fun pane(clip: GuiRect, offset: Int, draw: ClickGuiCanvas.() -> Unit)
     fun box(rect: GuiRect, color: Int, radius: Int = 0)
     fun gradient(rect: GuiRect, stops: IntArray, vertical: Boolean)
     fun textWidth(value: String, size: Int, strong: Boolean = false): Int
@@ -34,16 +36,26 @@ internal object ClickGuiView {
     private const val DISABLED = 0xFF8498AC.toInt()
     private const val BLUE = 0xFFA8D5F2.toInt()
     private const val WARNING = 0xFFF4C49E.toInt()
+    private data class HelpText(val body: String, val label: String = "")
+
     private val helpMessages = mapOf(
-        GuiAction.CHAIN_HELP to "The maximum number of Etherwarps you can perform while waiting for earlier ones to be confirmed.",
-        GuiAction.TIMEOUT_HELP to "How many server ticks to wait for an Etherwarp before attempting to resync.\n" +
-            "Allow an extra tick or two beyond your ping. For example, 200 ms is about 4 ticks, so set this to 5 or 6.",
-        GuiAction.SOUND_ON_FAILED_HELP to "Plays your sound even if a Blinkwarp didn't occur."
+        GuiAction.CHAIN_HELP to listOf(HelpText("The maximum number of Etherwarps you can perform while waiting for earlier ones to be confirmed.")),
+        GuiAction.TIMEOUT_HELP to listOf(
+            HelpText("How many server ticks to wait for an Etherwarp before attempting to resync."),
+            HelpText("Allow an extra tick or two beyond your ping. For example, 200 ms is about 4 ticks, so set this to 5 or 6.")
+        ),
+        GuiAction.SOUND_ON_FAILED_HELP to listOf(HelpText("Plays your sound even if a Blinkwarp didn't occur.")),
+        GuiAction.MOVING_CHAINS_HELP to listOf(
+            HelpText("While moving, you can have one Blinkwarp awaiting confirmation at a time. " +
+                "While stationary, you can chain up to your configured maximum.", MovingChainMode.PREFER_NO_LAGBACK.label + ":"),
+            HelpText("While moving, you can chain up to your configured maximum, but you may rubberband.",
+                MovingChainMode.PREFER_MAXIMUM.label + ":")
+        )
     )
 
     fun draw(canvas: ClickGuiCanvas, page: GuiPage, values: ClickGuiValues, version: String,
              hover: GuiAction?, focus: GuiAction?, notice: String?, warning: Boolean,
-             picker: GuiPicker = GuiPicker()) = with(canvas) {
+             picker: GuiPicker = GuiPicker(), scroll: Int = 0) = with(canvas) {
         val panel = GuiRect(0, 0, ClickGuiViewport.WIDTH, ClickGuiViewport.HEIGHT)
         box(panel, BORDER, 10)
         box(panel.inset(1), PANEL, 9)
@@ -70,8 +82,41 @@ internal object ClickGuiView {
         centeredLabel("General", general.x + 26, generalCenter, 14, PRIMARY)
 
         when (page) {
+            GuiPage.BLINKWARP -> heading("Blinkwarp", "Predict your landing while the server confirms.")
+            GuiPage.NO_SNEAK_DELAY -> heading("NoSneakDelay", "Safely send sneak input as early as possible.")
+            GuiPage.GENERAL -> heading("General")
+            GuiPage.OVERLAY -> heading("Overlay", "Show the landing target using Blinkwarp’s prediction.")
+            GuiPage.SOUND -> heading("Sounds", "Choose a Minecraft sound to play for Etherwarp.")
+            GuiPage.COLOR -> heading(picker.color.label, "Choose a color or enter its hex value.")
+            GuiPage.SOUND_PICKER -> heading("Choose sound", "Preview any Minecraft sound before selecting it.")
+        }
+        val area = SettingsPane(page, availableActions(page, values, picker))
+        val offset = scroll.coerceIn(0, area.limit)
+        val helps = area.actions.filter { it.isHelp }
+        pane(area.clip, offset) {
+            settings(page, values, hover, picker)
+            if (focus?.inPane == true && focus != GuiAction.SOUND_SEARCH && focus != GuiAction.COLOR_HEX && !focus.isHelp)
+                outline(focus.bounds, BLUE)
+            for (help in helps) helpBadge(help.bounds, hover == help || focus == help)
+        }
+        if (area.limit > 0) {
+            box(area.track.inset(3), LINE, 2)
+            box(area.thumb(offset), MUTED, 2)
+        }
+        if (page == GuiPage.BLINKWARP) button("Reset to Optimized Defaults", GuiAction.RESET_BLINKWARP, true, hover)
+        if (notice != null) text(notice, CONTENT_LEFT, 371, 12, if (warning) WARNING else MUTED)
+        button("Copy debug logs", GuiAction.COPY_LOGS, true, hover)
+        if (focus != null && !focus.inPane) outline(focus.bounds, BLUE)
+        val help = hover?.takeIf { it in helps } ?: focus?.takeIf { it in helps }
+        if (help != null) {
+            val anchor = help.bounds.copy(y = help.bounds.y - offset)
+            if (anchor.bottom > area.clip.y && anchor.y < area.clip.bottom) helpTooltip(anchor, helpMessages.getValue(help))
+        }
+    }
+
+    private fun ClickGuiCanvas.settings(page: GuiPage, values: ClickGuiValues, hover: GuiAction?, picker: GuiPicker) {
+        when (page) {
             GuiPage.BLINKWARP -> {
-                heading("Blinkwarp", "Predict your landing while the server confirms.")
                 toggle(values.enabled, hover == GuiAction.TOGGLE)
                 stepper("Chain maximum", "Maximum overlapping warps.", values.chainMax, 1..5,
                     GuiAction.CHAIN_DOWN, GuiAction.CHAIN_UP, hover)
@@ -79,22 +124,20 @@ internal object ClickGuiView {
                     GuiAction.TIMEOUT_DOWN, GuiAction.TIMEOUT_UP, hover)
                 chatSwitch("Smooth Landings (Visual)", "Softens the small vertical camera hop after a Blinkwarp.",
                     GuiAction.SMOOTH_LANDINGS, values.smoothLandings, hover)
-                button("Reset to Optimized Defaults", GuiAction.RESET_BLINKWARP, true, hover)
+                centeredLabel("Etherwarps While Moving", CONTENT_LEFT, GuiAction.MOVING_CHAINS.bounds.y + 12, 16, PRIMARY)
+                button(values.movingChains.label, GuiAction.MOVING_CHAINS, true, hover)
+                divider(GuiAction.MOVING_CHAINS.bounds.y + 34)
             }
             GuiPage.NO_SNEAK_DELAY -> {
-                heading("NoSneakDelay", "Safely send sneak input as early as possible.")
                 toggle(values.noSneakDelay, hover == GuiAction.TOGGLE)
             }
             GuiPage.GENERAL -> {
-                heading("General")
                 chatSwitch("Reduced Chat Logs", "Show a short message only when the destination differs.",
                     GuiAction.REDUCE_CHAT, values.reducedChatLogs, hover)
                 chatSwitch("Disable Chat Logs", "Mute all automatic ZPBW chat messages.", GuiAction.DISABLE_CHAT,
                     values.disableChatLogs, hover)
                 chatSwitch("Disable in Puzzles, Bosses & Similar", "Prevents Blinkwarp from running in locations where you can't Etherwarp.",
                     GuiAction.RESTRICT_LOCATIONS, values.disableInRestrictedLocations, hover)
-                chatSwitch("Server Lag Compensation (Experimental)", "Attempts to fix a kick that occurs during server stalls.",
-                    GuiAction.EXPERIMENTAL_REPAIRS, values.experimentalRepairs, hover)
                 chatSwitch("Outbound Prediction (Experimental)", "Uses outbound aim and last-sent position for the first warp.",
                     GuiAction.OUTBOUND_PREDICTION, values.outboundPrediction, hover)
                 button("GitHub", GuiAction.GITHUB, true, hover)
@@ -114,21 +157,9 @@ internal object ClickGuiView {
             GuiPage.COLOR -> colorEditor(picker, hover)
             GuiPage.SOUND_PICKER -> soundPicker(values.overlay.soundId, picker, hover)
         }
-        if (notice != null) text(notice, CONTENT_LEFT, 371, 12, if (warning) WARNING else MUTED)
-        button("Copy debug logs", GuiAction.COPY_LOGS, true, hover)
-        if (focus != null && focus != GuiAction.SOUND_SEARCH && focus != GuiAction.COLOR_HEX && !focus.isHelp) {
-            outline(focus.bounds, BLUE)
-        }
-        val helpActions = availableActions(page, values, picker).filter { it.isHelp }
-        for (help in helpActions) helpBadge(help.bounds, hover == help || focus == help)
-        val activeHelp = hover?.takeIf { it in helpActions } ?: focus?.takeIf { it in helpActions }
-        if (activeHelp != null) {
-            helpTooltip(activeHelp.bounds, helpMessages.getValue(activeHelp))
-        }
     }
 
     private fun ClickGuiCanvas.overlay(options: EtherwarpOptions, hover: GuiAction?) {
-        heading("Overlay", "Show the landing target using Blinkwarp’s prediction.")
         overlaySwitch("Enabled", GuiAction.OVERLAY_TOGGLE, options.enabled, hover)
         overlaySwitch("Show Always", GuiAction.SHOW_ALWAYS, options.showAlways, hover, "Preview while holding an Etherwarp item.")
         for (color in OverlayColor.entries) {
@@ -150,7 +181,6 @@ internal object ClickGuiView {
     }
 
     private fun ClickGuiCanvas.sound(options: EtherwarpOptions, picker: GuiPicker, hover: GuiAction?) {
-        heading("Sounds", "Choose a Minecraft sound to play for Etherwarp.")
         overlaySwitch("Custom Sound", GuiAction.SOUND_TOGGLE, options.customSound, hover)
         rowLabel("Play Sound on", GuiAction.SOUND_TIMING)
         button("${options.soundTiming.label}  ›", GuiAction.SOUND_TIMING, true, hover)
@@ -175,7 +205,6 @@ internal object ClickGuiView {
     }
 
     private fun ClickGuiCanvas.colorEditor(picker: GuiPicker, hover: GuiAction?) {
-        heading(picker.color.label, "Choose a color or enter its hex value.")
         val draft = picker.draft
         val plane = GuiAction.COLOR_PLANE.bounds
         val hue = GuiAction.COLOR_HUE.bounds
@@ -234,7 +263,6 @@ internal object ClickGuiView {
     }
 
     private fun ClickGuiCanvas.soundPicker(selected: String, picker: GuiPicker, hover: GuiAction?) {
-        heading("Choose sound", "Preview any Minecraft sound before selecting it.")
         soundSearchField(picker, hover)
         if (picker.sounds.isEmpty()) text("No matching sounds.", CONTENT_LEFT, 142, 14, MUTED)
         for ((index, id) in picker.sounds.withIndex()) {
@@ -386,22 +414,27 @@ internal object ClickGuiView {
         centeredLabel("?", x, rect.y + rect.height / 2, 12, if (active) PANEL else BLUE)
     }
 
-    private fun ClickGuiCanvas.helpTooltip(anchor: GuiRect, message: String) {
+    private fun ClickGuiCanvas.helpTooltip(anchor: GuiRect, paragraphs: List<HelpText>) {
         val width = 306
         val padding = 10
         val fontSize = 13
         val lineHeight = 17
-        val lines = mutableListOf<String>()
-        for (paragraph in message.lines()) {
+        fun labelWidth(label: String) = if (label.isEmpty()) 0 else textWidth("$label ", fontSize, strong = true)
+        val lines = mutableListOf<HelpText>()
+        for (paragraph in paragraphs) {
+            var label = paragraph.label
+            var available = width - padding * 2 - labelWidth(label)
             var line = ""
-            for (word in paragraph.split(' ')) {
+            for (word in paragraph.body.split(' ')) {
                 val next = if (line.isEmpty()) word else "$line $word"
-                if (line.isNotEmpty() && textWidth(next, fontSize) > width - padding * 2) {
-                    lines.add(line)
+                if ((line.isNotEmpty() || label.isNotEmpty()) && textWidth(next, fontSize) > available) {
+                    lines.add(HelpText(line, label))
+                    label = ""
+                    available = width - padding * 2
                     line = word
                 } else line = next
             }
-            lines.add(line)
+            lines.add(HelpText(line, label))
         }
         val height = padding * 2 + lines.size * lineHeight
         val x = minOf(anchor.right + 7, 624 - width)
@@ -410,7 +443,9 @@ internal object ClickGuiView {
         box(rect, BLUE, 6)
         box(rect.inset(1), FIELD, 5)
         for ((index, row) in lines.withIndex()) {
-            text(row, rect.x + padding, rect.y + padding + index * lineHeight, fontSize, PRIMARY)
+            val top = rect.y + padding + index * lineHeight
+            if (row.label.isNotEmpty()) text(row.label, rect.x + padding, top, fontSize, PRIMARY, strong = true)
+            text(row.body, rect.x + padding + labelWidth(row.label), top, fontSize, PRIMARY)
         }
     }
 

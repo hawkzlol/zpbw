@@ -1,6 +1,8 @@
 package com.hawkslol.zpbw
 
 import com.hawkslol.zpbw.geometry.EtherwarpRaycast
+import com.hawkslol.zpbw.geometry.EtherwarpTrace
+import com.hawkslol.zpbw.geometry.atEyeHeight
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.server.Bootstrap
@@ -12,7 +14,7 @@ import net.minecraft.world.level.material.FluidState
 import net.minecraft.world.phys.Vec3
 import kotlin.test.*
 
-/** Real 26.2 block shapes in an independent fixture; no shared server predictor or network. */
+/** Real block states and shapes from the native lane in an independent fixture. */
 class EtherwarpRaycastTest {
     companion object { init { SharedConstants.tryDetectVersion(); Bootstrap.bootStrap() } }
     private class World : BlockGetter {
@@ -28,6 +30,99 @@ class EtherwarpRaycastTest {
     }
     private val target = BlockPos(0, 1, 5)
     private fun world() = World().also { it.blocks[target] = Blocks.STONE.defaultBlockState() }
+
+    @Test fun frozenEyeComparisonScoresSuccessfulAndMissedUsesBeforeAnySubsequentWorldChange() {
+        val w = World()
+        val near = BlockPos(0, 1, 3)
+        val far = BlockPos(0, 1, 6)
+        w.blocks[near] = Blocks.STONE.defaultBlockState()
+        w.blocks[far] = Blocks.STONE.defaultBlockState()
+        val ray = EtherwarpRaycast(w) { _, _ -> w }
+        val start = Vec3(0.5, 2.30, 0.5)
+        val end = start.add(0.0, -1.0, 8.0)
+        val original = ray.trace(start, end, capture = true)
+        assertEquals(near, original.pos)
+        val trace = EtherwarpTrace(original.snapshot!!, 1.27)
+        val alternate = ray.atEyeHeight(trace, 1.62)
+        assertEquals(far, alternate.pos)
+        val study = EyeHeightStudy()
+        val early = SneakUseTrace.Click(true, false, 0, 8000)
+        val low = Vec3(.5, 2.05, 3.5)
+        val high = Vec3(.5, 2.05, 6.5)
+        fun sample(i: Int) = study.capture(i.toLong(), i, early, "STANDING", low, alternate, .05)
+        val hit = sample(1)
+        val miss = sample(2)
+        w.blocks.remove(far)
+        assertEquals("range_end", ray.atEyeHeight(trace, 1.62).reason)
+        study.observe(hit, low, null)
+        study.observe(miss, high, null)
+        study.observe(sample(3), Vec3.ZERO, null)
+        study.observe(sample(4), high, "correction")
+        study.observe(study.capture(5, 5, early, "STANDING", low, original, .05), low, null)
+        sample(6) // No comparable reply arrived.
+        assertContains(study.report(), "EARLY captured=6 unpaired=1 BOTH=1 CROUCH_ONLY=1 STAND_ONLY=1 NEITHER=1 INCONCLUSIVE=1")
+    }
+
+    @Test fun inconclusiveGeometryIsDistinctFromAStandingRayThatWouldDecline() {
+        val w = World()
+        val study = EyeHeightStudy()
+        val control = SneakUseTrace.Click(true, true, 1, 60000)
+        val low = Vec3(.5, 2.05, 3.5)
+        val unloaded = EtherwarpRaycast(w) { _, _ -> null }.trace(Vec3.ZERO, low)
+        val end = w.ray()
+        study.observe(study.capture(1, 1, control, "STANDING", low, unloaded, .05), low, null)
+        study.observe(study.capture(2, 2, control, "STANDING", low, end, .05), low, null)
+        repeat(20) {
+            val unknown = control.copy(positionsSincePress = null, pressAgeUs = null)
+            study.observe(study.capture(10L + it, it, unknown, "STANDING", low, null, .05), low, null)
+        }
+        val report = study.report()
+        assertContains(report, "CONTROL captured=2 unpaired=0 BOTH=0 CROUCH_ONLY=1 STAND_ONLY=0 NEITHER=0 INCONCLUSIVE=1")
+        assertContains(report, "UNKNOWN_EDGE captured=20")
+        assertEquals(14, report.lines().count { it.contains("generation=") })
+    }
+
+    @Test fun groundCoverPassesInTheRayAndInLandingClearanceForEveryNativeState() {
+        val flower = BlockPos(0, 1, 2)
+        for (block in listOf(Blocks.WILDFLOWERS, Blocks.PINK_PETALS, Blocks.LEAF_LITTER)) {
+            for (state in block.stateDefinition.possibleStates) {
+                val w = world()
+                w.blocks[flower] = state
+                w.blocks[target.above()] = state
+                w.blocks[target.above(2)] = state
+                val hit = w.ray()
+                assertTrue(hit.succeeded, state.toString())
+                assertEquals(target, hit.pos)
+                w.blocks.remove(target)
+                assertEquals("range_end", w.ray().reason)
+            }
+        }
+    }
+
+    @Test fun recordedFlowerRaysContinueToTheReconstructedSupport() {
+        data class Route(val start: Vec3, val yaw: Float, val pitch: Float,
+                         val flower: BlockPos, val plant: BlockState, val support: BlockPos)
+        val cases = listOf(
+            Route(Vec3(.95902, 6.40156, .55308), 224.86415f, 9.003768f,
+                BlockPos(24, 1, -23), Blocks.WILDFLOWERS.defaultBlockState(), BlockPos(25, 0, -24)),
+            Route(Vec3(.94307, 4.27, .31569), 20.5506f, 9.260969f,
+                BlockPos(-6, 1, 18), Blocks.PINK_PETALS.defaultBlockState(), BlockPos(-7, 0, 19)),
+            Route(Vec3(.5, 6.05430, .5), 138.31805f, 22.38073f,
+                BlockPos(-7, 1, -8), Blocks.WILDFLOWERS.defaultBlockState(), BlockPos(-8, 0, -9))
+        )
+        for (case in cases) {
+            val w = World()
+            val end = case.start.add(EtherwarpRaycast.direction(case.yaw, case.pitch).scale(61.0))
+            w.blocks[case.support] = Blocks.STONE.defaultBlockState()
+            w.blocks[case.flower] = Blocks.STONE.defaultBlockState()
+            assertEquals(case.flower, w.ray(case.start, end).pos, "The ray must cross the flower cell first")
+            w.blocks[case.flower] = case.plant
+            val hit = w.ray(case.start, end)
+            assertTrue(hit.succeeded)
+            assertEquals(case.support, hit.pos)
+            assertEquals(case.support.y + 1, hit.landingFeetY)
+        }
+    }
 
     @Test fun integerBoundaryStationaryAxesNeverStall() {
         for (x in listOf(-1.0, 0.0, 1.0)) for (y in listOf(1.0, 1.27)) {

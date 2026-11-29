@@ -4,13 +4,36 @@ import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Native Windows clipboard backends may return CRLF for the LF text submitted. */
 internal object ClipboardReport {
+    const val RELATIVE_PATH = "logs/zpbw/latest.txt"
     private val desktopBusy = AtomicBoolean()
+
+    /** One complete UTF-8 snapshot per requested export, never a continuous player log. */
+    fun saveLatest(gameDirectory: Path, report: String): Path {
+        val target = gameDirectory.resolve(RELATIVE_PATH).toAbsolutePath()
+        Files.createDirectories(target.parent)
+        val temp = Files.createTempFile(target.parent, "latest-", ".tmp")
+        try {
+            Files.writeString(temp, report)
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+        return target
+    }
 
     fun matches(expected: String, received: String): Boolean =
         expected.replace("\r\n", "\n") == received.replace("\r\n", "\n")

@@ -15,21 +15,27 @@ import kotlin.math.roundToInt
 import kotlin.test.*
 
 class ClickGuiTest {
-    @Test fun lagCompensationLabelAndTooltipFitBesideTheSwitchWithRealFonts() {
-        val graphics=BufferedImage(640,400,BufferedImage.TYPE_INT_ARGB).createGraphics()
+    @Test fun movingWarpLabelsFitBesideTheHelpBadge() {
+        val graphics = BufferedImage(640, 400, BufferedImage.TYPE_INT_ARGB).createGraphics()
         try {
-            for((text,size,font) in listOf(
-                Triple("Server Lag Compensation (Experimental)",16,"barlow-semibold"),
-                Triple("Attempts to fix a kick that occurs during server stalls.",13,"barlow-regular")
-            )) {
-                val face=resource("font/$font.ttf").use{java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT,it)}.deriveFont(size.toFloat())
-                val width=face.getStringBounds(text,graphics.fontRenderContext).width
-                assertTrue(ClickGuiViewport.SIDEBAR_WIDTH+13+width<GuiAction.EXPERIMENTAL_REPAIRS.bounds.x-10,"$text overlaps switch")
-            }
-        } finally {graphics.dispose()}
+            val font = resource("font/barlow-semibold.ttf").use { java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, it) }
+            fun width(text: String, size: Float) = font.deriveFont(size).getStringBounds(text, graphics.fontRenderContext).width
+            assertTrue(ClickGuiViewport.SIDEBAR_WIDTH + 13 + width("Etherwarps While Moving", 16f) + 5 <= GuiAction.MOVING_CHAINS_HELP.bounds.x)
+            for (mode in MovingChainMode.entries) assertTrue(width(mode.label, 15f) + 14 < GuiAction.MOVING_CHAINS.bounds.width)
+        } finally { graphics.dispose() }
     }
+
     private val resolutions = listOf(1920 to 1080, 2560 to 1440, 3440 to 1440, 3840 to 2160)
     private val values = ClickGuiValues(enabled = true, noSneakDelay = false, chainMax = 4, timeoutTicks = 19)
+
+    @Test fun movingWarpPreferenceAndHelpAreIndependentlyReachable() {
+        for (action in listOf(GuiAction.MOVING_CHAINS, GuiAction.MOVING_CHAINS_HELP)) {
+            val rect = action.bounds
+            val offset = SettingsPane(GuiPage.BLINKWARP, availableActions(GuiPage.BLINKWARP, values)).reveal(action, 0)
+            assertEquals(action, actionAt(GuiPage.BLINKWARP, values, rect.x + rect.width / 2.0, rect.y + rect.height / 2.0 - offset, scroll = offset))
+            assertFalse(action in availableActions(GuiPage.GENERAL, values))
+        }
+    }
 
     @Test fun wholeWordsAndPrefixesTakePriorityOverInteriorMatches() {
         val sapling = "minecraft:block.bamboo_sapling.break"
@@ -61,18 +67,50 @@ class ClickGuiTest {
                 for (page in GuiPage.entries) {
                     val picker = GuiPicker(sounds = List(6) { "minecraft:test.sound_$it" }, soundPage = 1, soundPages = 3)
                     val actions = availableActions(page, values, picker)
+                    val pane = SettingsPane(page, actions)
                     for (action in actions) {
                         val rect = action.bounds
+                        val offset = pane.reveal(action, 0)
                         val rawX = native.left + native.scaleX * (rect.x + rect.width / 2.0)
-                        val rawY = native.top + native.scaleY * (rect.y + rect.height / 2.0)
+                        val rawY = native.top + native.scaleY * (rect.y + rect.height / 2.0 - offset)
                         val x = viewport.x(rawX * guiWidth / width)
                         val y = viewport.y(rawY * guiHeight / height)
-                        assertEquals(action, actionAt(page, values, x, y, picker), message)
-                        assertEquals(1, actions.count { it.bounds.contains(x, y) }, message)
+                        assertEquals(action, actionAt(page, values, x, y, picker, offset), message)
+                        assertEquals(1, actions.count { if (it.inPane) pane.clip.contains(x,y) && it.bounds.contains(x,y + offset)
+                            else it.bounds.contains(x,y) }, message)
                     }
                 }
             }
         }
+    }
+
+    @Test fun scrolledPaneClipsPaintAndInputAndLeavesChromeFixed() {
+        val page = GuiPage.OVERLAY
+        val pane = SettingsPane(page, availableActions(page, values))
+        val limit = pane.limit
+        assertTrue(limit > 0)
+        val bar = pane.thumb(0)
+        assertEquals(0.0, pane.dragOffset(-100.0, 0.0))
+        assertEquals(limit.toDouble(), pane.dragOffset(pane.track.bottom.toDouble(), 0.0))
+        assertEquals(pane.track.bottom, pane.thumb(limit).bottom)
+        assertTrue(bar.height < pane.track.height)
+        val target = GuiAction.FULL_BLOCK.bounds
+        val x = target.x + target.width / 2.0
+        val y = target.y + target.height / 2.0
+        assertNotEquals(GuiAction.FULL_BLOCK, pane.hit(x, y, 0))
+        assertEquals(GuiAction.FULL_BLOCK, pane.hit(x, y - limit, limit))
+        assertEquals(GuiAction.COPY_LOGS, pane.hit(570.0, 377.0, limit))
+        val before = BufferedImage(640,400,BufferedImage.TYPE_INT_ARGB)
+        val after = BufferedImage(640,400,BufferedImage.TYPE_INT_ARGB)
+        val frame = ClickGuiFrame(page, values, "test")
+        ClickGuiRaster.paint(before,frame)
+        ClickGuiRaster.paint(after,frame.copy(scroll = limit))
+        for (rect in listOf(GuiRect(0,0,640,pane.clip.y), GuiRect(0,357,640,43), GuiRect(0,93,137,264))) {
+            assertContentEquals(before.getRGB(rect.x,rect.y,rect.width,rect.height,null,0,rect.width),
+                after.getRGB(rect.x,rect.y,rect.width,rect.height,null,0,rect.width))
+        }
+        assertNotEquals(before.getRGB(600,(y-limit).toInt()),after.getRGB(600,(y-limit).toInt()))
+        assertEquals(0, SettingsPane(GuiPage.NO_SNEAK_DELAY, availableActions(GuiPage.NO_SNEAK_DELAY, values)).limit)
     }
 
     @Test fun limitsAndInactivePagesHaveNoLiveHitTargets() {
@@ -128,11 +166,11 @@ class ClickGuiTest {
         val frame = ClickGuiFrame(GuiPage.BLINKWARP, values, "1.0.4")
         val output = System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let { Path.of(it, "mc${NativeIdentity.TARGET}") }
         output?.let { Files.createDirectories(it) }
-        for (help in listOf(GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP)) {
+        for (help in listOf(GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.MOVING_CHAINS_HELP)) {
             assertEquals(help, hit(GuiPage.BLINKWARP, values, help))
             assertFalse(help in availableActions(GuiPage.GENERAL, values))
             val x = (help.bounds.right + 16) * 2
-            val y = (help.bounds.y + 5) * 2
+            val y = (help.bounds.y + (if (help == GuiAction.MOVING_CHAINS_HELP) -18 else 5)) * 2
             ClickGuiRaster.paint(image, frame)
             val withoutTooltip = image.getRGB(x, y)
             ClickGuiRaster.paint(image, frame.copy(hover = help))

@@ -72,6 +72,14 @@ object ZpbwMessages {
     fun copiedLogs() = prefix(Component.literal("Copied ZPBW logs to clipboard. You can now share it with a developer.")
         .withStyle(ChatFormatting.GREEN))
     fun clipboardFallback() = error("Could not copy ZPBW logs. Check clipboard access and try again. Pasted logs to console instead.")
+    internal fun exportedLogs(result: LogExportResult): Component {
+        val message = if (result.copied) copiedLogs() else clipboardFallback()
+        result.file?.let { file ->
+            message.append(" ").append(Component.literal("[Open report]").withStyle(ChatFormatting.AQUA, ChatFormatting.UNDERLINE)
+                .withStyle { it.withClickEvent(ClickEvent.OpenFile(file)) })
+        }
+        return message
+    }
     fun updateAvailable(installed: String, available: String, url: String, nativeTarget: String = NativeIdentity.TARGET,
                         prerelease: Boolean = false,
                         width: (String) -> Int = { it.length }): Component =

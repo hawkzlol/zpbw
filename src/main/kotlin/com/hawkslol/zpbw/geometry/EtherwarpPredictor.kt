@@ -16,6 +16,11 @@ data class EtherwarpRotationPrediction(
 )
 data class EtherwarpTrace(val ray: EtherwarpRaycast.Snapshot, val eyeHeight: Double)
 
+internal fun EtherwarpRaycast.atEyeHeight(trace: EtherwarpTrace, height: Double): EtherwarpRaycast.Result {
+    val shift = height - trace.eyeHeight
+    return trace(trace.ray.start.add(0.0, shift, 0.0), trace.ray.end.add(0.0, shift, 0.0), detailed = false)
+}
+
 /** Item/source selection remains separate from the testable block ray. Remote parity is unproved. */
 object EtherwarpPredictor {
     private val mc get() = Minecraft.getInstance()
@@ -54,14 +59,20 @@ object EtherwarpPredictor {
             hit.snapshot?.let { EtherwarpTrace(it, eyeHeight) })
     }
 
+    /** Additional read of loaded geometry for the diagnostic comparison at use time. */
+    internal fun standingEyeAtUse(trace: EtherwarpTrace): EtherwarpRaycast.Result? {
+        val level = mc.level ?: return null
+        return EtherwarpRaycast(level) { x, z -> if (level.hasChunk(x, z)) level.getChunk(x, z) else null }
+            .atEyeHeight(trace, 1.62)
+    }
+
     /** Failure-only evidence, never an alternative admission/confirmation rule. */
     fun audit(trace: EtherwarpTrace, actual: Vec3): List<String> {
         val level = mc.level ?: return listOf("unavailable=world_missing")
         val ray = EtherwarpRaycast(level) { x,z -> if (level.hasChunk(x,z)) level.getChunk(x,z) else null }
         val changed = ray.changedCells(trace.ray)
         fun resultAt(height: Double): String {
-            val delta = height - trace.eyeHeight
-            val result = ray.trace(trace.ray.start.add(0.0,delta,0.0), trace.ray.end.add(0.0,delta,0.0))
+            val result = ray.atEyeHeight(trace, height)
             val feet = result.pos?.takeIf { result.succeeded }?.let { Vec3(it.x+.5,result.landingFeetY!!+.05,it.z+.5) }
             return "$height:${feet ?: result.reason}:matches=${feet?.distanceToSqr(actual)?.let { it<=1e-12 } == true}"
         }

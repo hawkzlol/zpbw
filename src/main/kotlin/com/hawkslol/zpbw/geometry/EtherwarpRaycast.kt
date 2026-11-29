@@ -39,6 +39,7 @@ class EtherwarpRaycast(private val level: BlockGetter, private val chunk: (Int, 
                 Block.BLOCK_STATE_REGISTRY.forEach { state ->
                     val block = state.block
                     val passable = when (block) {
+                        Blocks.PINK_PETALS, Blocks.WILDFLOWERS, Blocks.LEAF_LITTER -> true
                         is AirBlock,
                         is FlowerBlock, is TallGrassBlock, is BushBlock, is TallFlowerBlock, is ShortDryGrassBlock,
                         is TorchBlock, is RedstoneTorchBlock,

@@ -22,6 +22,7 @@ class ZpbwLog : AutoCloseable {
     private val recovery = Section(24 * 1024, 128)
     private val failures = Section(48 * 1024, 128)
     private val wire = Section(16 * 1024, 32, wireSection = true)
+    private val sneakTiming = Section(16 * 1024, 128)
     private val chronology = Section(16 * 1024, 64, primary = false)
     private val semanticContext = Section(8 * 1024, 16, primary = false)
     private val incidents = linkedMapOf<String, Section>()
@@ -50,6 +51,10 @@ class ZpbwLog : AutoCloseable {
         count(eventCounts, event, 128)
         val elapsedMicros = (System.nanoTime() - startedNanos) / 1_000
         val line = "${Instant.now()} +${elapsedMicros}us $clean logSeq=$recorded\n"
+        if (event == "SNEAK_TIMING") {
+            sneakTiming.append(line)
+            return
+        }
         val isWire = event in WIRE_EVENTS
         if (!isWire) {
             chronology.append(line)
@@ -80,7 +85,7 @@ class ZpbwLog : AutoCloseable {
                 count(wireKinds, "$event:$kind", 64)
                 wire.append(line)
             }
-            FAILURE_WORDS.any { it in event } -> failures.append(line)
+            event == "REPLAY_INTERRUPTED" || FAILURE_WORDS.any { it in event } -> failures.append(line)
             event.startsWith("RECOVERY_") || event.startsWith("REPAIR_") -> recovery.append(line)
             event.startsWith("INPUT_") || event.startsWith("ACTION_") || event.startsWith("USE_") ||
                 event.startsWith("ATTACK_") || event.startsWith("BLOCK_") || event.startsWith("ENTITY_") -> actions.append(line)
@@ -105,6 +110,7 @@ class ZpbwLog : AutoCloseable {
         appendSection("Lifecycle and prediction", history)
         appendSection("Prediction and native responses", prediction)
         appendSection("Clicks and queued actions", actions)
+        appendSection("Sneak and use timing (client tick, binding changes, send returns, ordinary position count)", sneakTiming)
         appendSection("Recovery and admission", recovery)
         appendSection("Failures and cancellations", failures)
         appendLine("\nWire event counts")
@@ -176,7 +182,7 @@ class ZpbwLog : AutoCloseable {
             "RETAIN", "FORWARD", "PASS", "SEND", "SEND_REQUEST", "REPLAY", "NETTY_ADMITTED",
             "NSD_LATCH_APPLIED", "SOURCE_XYZ_COALESCED"
         )
-        private val INCIDENT_EVENTS = setOf("MISMATCH", "FALLBACK", "TIMEOUT", "NATIVE_HANDLER_ABORTED",
+        private val INCIDENT_EVENTS = setOf("MISMATCH", "FALLBACK", "TIMEOUT", "NATIVE_HANDLER_ABORTED", "REPLAY_INTERRUPTED",
             "EXPERIMENTAL_STALL", "EXPERIMENTAL_STALE_SETTLEMENT", "RECOVERY_NATIVE_OWNERSHIP_RETIRED", "INPUT_TIMEOUT")
         private val PREDICTION_EVENTS = setOf("PREPARED", "GENUINE_MATCH", "NATIVE_RESPONSE", "NATIVE_ACK_POSE",
             "SETTLEMENT_SAMPLE_ARMED", "SETTLEMENT_SAMPLE_BEGIN", "SETTLEMENT_SAMPLE_SENT", "SETTLEMENT_SAMPLE_READY",

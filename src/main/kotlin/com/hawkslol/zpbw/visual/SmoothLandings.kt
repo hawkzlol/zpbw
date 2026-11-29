@@ -5,7 +5,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.world.phys.Vec3
 
-/** Client-thread state for the extracted render camera only. */
+/** Short-lived alignment of the first-person camera shared by the world and its overlays. */
 object SmoothLandings {
     internal var enabled = false
         private set
@@ -32,6 +32,7 @@ object SmoothLandings {
     fun renderPosition(camera: Camera, native: Vec3, partialTick: Float): Vec3 {
         val current = settle ?: return native
         val client = Minecraft.getInstance()
+        if (camera !== client.gameRenderer.mainCamera()) return native
         val owner = player
         if (owner == null || owner !== client.player || owner.level() !== client.level ||
             camera.entity() !== owner || camera.isDetached || owner.isSpectator || owner.isPassenger || owner.isSleeping) {

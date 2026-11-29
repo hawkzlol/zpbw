@@ -29,7 +29,13 @@ import kotlin.math.roundToInt
 
 internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
     private var page = categoryMemory.category
-        set(value) { field = value; categoryMemory.remember(value) }
+        set(value) {
+            if (field != value) { scroll = 0.0; scrollbarGrab = null }
+            field = value
+            categoryMemory.remember(value)
+        }
+    private var scroll = 0.0
+    private var scrollbarGrab: Double? = null
     private var focus: GuiAction? = null
         set(value) {
             val hadTextFocus = isEditor(field)
@@ -63,7 +69,10 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
     override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
         val viewport = viewport() ?: return
         val values = values()
-        val hover = actionAt(page, values, viewport.x(mouseX.toDouble()), viewport.y(mouseY.toDouble()), picker)
+        val pane = settingsPane(values)
+        scroll = scroll.coerceIn(0.0, pane.limit.toDouble())
+        val offset = scroll.roundToInt()
+        val hover = pane.hit(viewport.x(mouseX.toDouble()), viewport.y(mouseY.toDouble()), offset)
         val pixelScale = viewport.pixelScale.coerceAtMost(4.0)
         val rasterWidth = (ClickGuiViewport.WIDTH * pixelScale).roundToInt().coerceAtLeast(1)
         val rasterHeight = (ClickGuiViewport.HEIGHT * pixelScale).roundToInt().coerceAtLeast(1)
@@ -85,7 +94,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
             val id = EtherwarpAudio.effectiveSoundId(values.overlay.soundId)
             values.copy(overlay = values.overlay.copy(soundId = id))
         } else values
-        surface.update(ClickGuiFrame(page, shownValues, version, hover, focus, notice, warning, shownPicker))
+        surface.update(ClickGuiFrame(page, shownValues, version, hover, focus, notice, warning, shownPicker, offset))
         graphics.fill(0, 0, width, height, ClickGuiView.SCRIM)
         graphics.pose().pushMatrix()
         try {
@@ -105,23 +114,38 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         val values = values()
         val x = viewport.x(event.x())
         val y = viewport.y(event.y())
-        val action = actionAt(page, values, x, y, picker) ?: return false
+        val pane = settingsPane(values)
+        val offset = scroll.roundToInt().coerceIn(0, pane.limit)
+        if (pane.limit > 0 && pane.track.contains(x, y)) {
+            val thumb = pane.thumb(offset)
+            val grab = if (y >= thumb.y && y < thumb.bottom) y - thumb.y else thumb.height / 2.0
+            scrollbarGrab = grab
+            scroll = pane.dragOffset(y, grab)
+            return true
+        }
+        val action = pane.hit(x, y, offset) ?: return false
         if (action in DRAG_CONTROLS) {
             activeSlider = action
-            updateSlider(action, x, y)
+            updateSlider(action, x, y + offset)
         } else activate(action, values)
         return true
     }
 
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
-        val slider = activeSlider ?: return false
         val viewport = viewport() ?: return false
-        updateSlider(slider, viewport.x(event.x()), viewport.y(event.y()))
+        val y = viewport.y(event.y())
+        scrollbarGrab?.let { grab ->
+            scroll = settingsPane(values()).dragOffset(y, grab)
+            return true
+        }
+        val slider = activeSlider ?: return false
+        updateSlider(slider, viewport.x(event.x()), y + scroll.roundToInt())
         return true
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false
+        if (scrollbarGrab != null) { scrollbarGrab = null; return true }
         val slider = activeSlider ?: return false
         activeSlider = null
         val width = pendingLineWidth
@@ -136,6 +160,21 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
             val values = values()
             val updated = updateSoundOption(values.overlay, slider, adjustment)
             if (updated != values.overlay) save(values, updated)
+        }
+        return true
+    }
+
+    private fun settingsPane(values: ClickGuiValues) = SettingsPane(page, availableActions(page, values, picker))
+
+    override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontal: Double, vertical: Double): Boolean {
+        val viewport = viewport() ?: return false
+        val pane = settingsPane(values())
+        if (vertical == 0.0 || !vertical.isFinite() || activeSlider != null || scrollbarGrab != null ||
+            pane.limit == 0 || !pane.clip.contains(viewport.x(mouseX), viewport.y(mouseY))) return false
+        scroll = (scroll - vertical * 32.0).coerceIn(0.0, pane.limit.toDouble())
+        focus?.takeIf { it.inPane }?.let {
+            val y = it.bounds.y - scroll.roundToInt()
+            if (y + it.bounds.height <= pane.clip.y || y >= pane.clip.bottom) focus = null
         }
         return true
     }
@@ -212,12 +251,20 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
             return true
         }
         val actions = availableActions(page, values, picker)
+        val pane = SettingsPane(page, actions)
         if (event.isCycleFocus()) {
             val current = actions.indexOf(focus)
             val next = if (event.hasShiftDown()) {
                 if (current <= 0) actions.lastIndex else current - 1
             } else (current + 1) % actions.size
             focus = actions[next]
+            scroll = pane.reveal(actions[next], scroll.roundToInt()).toDouble()
+            return true
+        }
+        if (pane.limit > 0 && (event.key() == InputConstants.KEY_PAGEUP || event.key() == InputConstants.KEY_PAGEDOWN)) {
+            val direction = if (event.key() == InputConstants.KEY_PAGEUP) -1 else 1
+            scroll = (scroll + direction * pane.clip.height).coerceIn(0.0, pane.limit.toDouble())
+            focus = null
             return true
         }
         val action = focus
@@ -261,7 +308,8 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         warning = false
         val previousPage = page
         when (action) {
-            GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.SOUND_ON_FAILED_HELP -> Unit
+            GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.SOUND_ON_FAILED_HELP,
+            GuiAction.MOVING_CHAINS_HELP -> Unit
             GuiAction.OVERLAY -> page = GuiPage.OVERLAY
             GuiAction.BLINKWARP -> page = GuiPage.BLINKWARP
             GuiAction.NO_SNEAK_DELAY -> page = GuiPage.NO_SNEAK_DELAY
@@ -301,9 +349,9 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
                 warning = !ZpbwRuntime.resetBlinkwarpToOptimizedDefaults()
                 notice = if (warning) "Could not save optimized Blinkwarp defaults." else "Optimized Blinkwarp defaults applied."
             }
-            GuiAction.EXPERIMENTAL_REPAIRS -> if (!ZpbwRuntime.configureExperimentalRepairs(!values.experimentalRepairs)) {
+            GuiAction.MOVING_CHAINS -> if (!ZpbwRuntime.configureMovingChains(values.movingChains.next())) {
                 warning = true
-                notice = "Could not save Server Lag Compensation."
+                notice = "Could not save Etherwarps While Moving."
             }
             GuiAction.OUTBOUND_PREDICTION -> if (!ZpbwRuntime.configureOutboundPrediction(!values.outboundPrediction)) {
                 warning = true
@@ -367,11 +415,15 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
                 notice = COPYING_LOGS
                 if (!exportingLogs) {
                     exportingLogs = true
-                    ZpbwClient.copyLogs(minecraft) { copied ->
+                    ZpbwClient.copyLogs(minecraft) { result ->
                         exportingLogs = false
                         if (notice == COPYING_LOGS) {
-                            warning = !copied
-                            notice = if (copied) "Copied debug logs." else "Clipboard unavailable. Logs printed to console."
+                            warning = !result.copied
+                            notice = when {
+                                result.copied -> "Copied debug logs."
+                                result.file != null -> "Saved to logs/zpbw/latest.txt"
+                                else -> "Clipboard unavailable. Logs printed to console."
+                            }
                         }
                     }
                 }
@@ -413,7 +465,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         var overlay = pendingLineWidth?.let { etherwarpOverlay.copy(lineWidth = it) } ?: etherwarpOverlay
         pendingSoundAdjustment?.let { overlay = updateSoundOption(overlay, checkNotNull(activeSlider), it) }
         ClickGuiValues(enabled, noSneakDelay, chainMax, timeoutTicks, reducedChatLogs, disableChatLogs,
-            disableInRestrictedLocations, overlay, smoothLandings, experimentalRepairs, outboundPrediction)
+            disableInRestrictedLocations, overlay, smoothLandings, outboundPrediction, movingChains)
     }
 
     private fun viewport(): ClickGuiViewport? {
@@ -423,6 +475,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
     }
 
     override fun removed() {
+        scrollbarGrab = null
         activeSlider = null
         pendingLineWidth = null
         pendingSoundAdjustment = null

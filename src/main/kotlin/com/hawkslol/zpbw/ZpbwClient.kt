@@ -1,6 +1,7 @@
 package com.hawkslol.zpbw
 
 import com.hawkslol.zpbw.gui.ClickGuiScreen
+import com.hawkslol.zpbw.nativebridge.NativeReportClipboard
 import com.hawkslol.zpbw.overlay.EtherwarpOverlay
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
@@ -18,6 +19,8 @@ import net.minecraft.client.gui.screens.ChatScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.multiplayer.ClientPacketListener
 import org.slf4j.LoggerFactory
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 
 class ZpbwClient : ClientModInitializer {
     private data class MenuRequest(val connection: ClientPacketListener?, val origin: Screen?)
@@ -35,6 +38,7 @@ class ZpbwClient : ClientModInitializer {
             EtherwarpOverlay.clear()
             ZpbwRuntime.reset()
         }
+        ClientTickEvents.START_CLIENT_TICK.register { ZpbwRuntime.sneakTiming.beginTick() }
         ClientTickEvents.END_CLIENT_TICK.register { ZpbwRuntime.tick() }
         ClientTickEvents.END_CLIENT_TICK.register { client ->
             val request = menuRequest
@@ -46,6 +50,7 @@ class ZpbwClient : ClientModInitializer {
                 client.gui.setScreen(ClickGuiScreen())
             }
         }
+        ClientTickEvents.END_CLIENT_TICK.register { ZpbwRuntime.sneakTiming.endTick() }
         ClientCommandRegistrationCallback.EVENT.register(ClientCommandRegistrationCallback { dispatcher, _ -> registerCommands(dispatcher) })
     }
     fun registerCommands(dispatcher: CommandDispatcher<FabricClientCommandSource>) {
@@ -75,9 +80,9 @@ class ZpbwClient : ClientModInitializer {
                 val client = Minecraft.getInstance()
                 val connection = client.connection
                 val source = it.source
-                copyLogs(client) { copied ->
+                copyLogs(client) { result ->
                     if (client.connection === connection) {
-                        source.sendFeedback(if (copied) ZpbwMessages.copiedLogs() else ZpbwMessages.clipboardFallback())
+                        source.sendFeedback(ZpbwMessages.exportedLogs(result))
                     }
                 }
                 1
@@ -90,15 +95,36 @@ class ZpbwClient : ClientModInitializer {
     private fun lit(name: String): LiteralArgumentBuilder<FabricClientCommandSource> = LiteralArgumentBuilder.literal(name)
     companion object {
         val version: String get() = FabricLoader.getInstance().getModContainer("zpbw").orElseThrow().metadata.version.friendlyString
+        private val logger = LoggerFactory.getLogger("ZPBW")
+        private var activeExport: CompletableFuture<LogExportResult>? = null
 
-        internal fun copyLogs(client: Minecraft, onFinished: (Boolean) -> Unit) {
-            ClipboardReport.copyOrLog(ZpbwRuntime.logReport(),
-                { client.keyboardHandler.clipboard = it },
-                { client.keyboardHandler.clipboard },
-                { LoggerFactory.getLogger("ZPBW").info("ZPBW console troubleshooting export:\n{}", it) },
-                ClipboardReport::copyThroughDesktop).thenAccept { copied ->
-                    client.execute { onFinished(copied) }
+        internal fun copyLogs(client: Minecraft, onFinished: (LogExportResult) -> Unit) {
+            check(client.isSameThread)
+            val export = activeExport ?: run {
+                val report = ZpbwRuntime.logReport()
+                val directory = client.gameDirectory.toPath()
+                val file = CompletableFuture.supplyAsync {
+                    try {
+                        ClipboardReport.saveLatest(directory, report)
+                    } catch (failure: Exception) {
+                        logger.warn("Could not save the ZPBW report file", failure)
+                        null
+                    }
                 }
+                ClipboardReport.copyOrLog(report, NativeReportClipboard::write,
+                    { client.keyboardHandler.clipboard },
+                    { logger.info("ZPBW console troubleshooting export:\n{}", it) },
+                    ClipboardReport::copyThroughDesktop).thenCombine(file, ::LogExportResult)
+                    .also { activeExport = it }
+            }
+            export.thenAccept { result ->
+                client.execute {
+                    if (activeExport === export) activeExport = null
+                    onFinished(result)
+                }
+            }
         }
     }
 }
+
+internal data class LogExportResult(val copied: Boolean, val file: Path?)

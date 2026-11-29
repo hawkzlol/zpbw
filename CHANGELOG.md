@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.5 — 2026-11-29
+
+- **Etherwarps While Moving** lets you choose how moving warps chain. **Prefer No Lagback**, the optimized default, waits for the previous landing. **Prefer Maximum Etherwarps** allows overlap up to your chain maximum. Stationary chains use your configured maximum in either mode.
+- **Outbound Prediction** uses the outgoing click direction and last sent position for the first warp. It is experimental, defaults on, and can be changed in General.
+- Blinkwarp and Overlay now see through wildflowers, pink petals and leaf litter. Overlay’s **Show Always** previews from sneaking height.
+- **Smooth Landings** softens the small vertical camera dip and keeps waypoint overlays aligned with the terrain. Longer settings pages now scroll.
+- Server lag compensation, hotbar synchronization and interrupted-action recovery run automatically. A delayed Q or Ctrl+Q is cancelled if it could drop a replacement stack.
+- `/zpbw logs` saves a copy to `logs/zpbw/latest.txt`, handles larger clipboard reports and includes sneak timing and eye-height comparisons for rising first warps.
+
+**Known issues.** A first warp can still land one block from the preview when jumping and sneaking. Rapid moving chains can still rubberband, particularly with Prefer Maximum Etherwarps. If either happens, run `/zpbw logs` before closing the game.
+
 ## 1.0.5-pre1 (prerelease)
 
 - Overlay’s **Show Always** uses crouching eye height, even while standing.

@@ -20,13 +20,27 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 
+enum class MovingChainMode(val key: String, val label: String) {
+    PREFER_NO_LAGBACK("prefer_no_lagback", "Prefer No Lagback"),
+    PREFER_MAXIMUM("prefer_maximum", "Prefer Maximum Etherwarps");
+
+    fun next() = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromSaved(key: String?) = when (key) {
+            "off", "native_contact", PREFER_MAXIMUM.key -> PREFER_MAXIMUM
+            else -> PREFER_NO_LAGBACK // Includes the former wait_for_landing setting.
+        }
+    }
+}
+
 data class ZpbwSettings(val enabled: Boolean = false, val noSneakDelay: Boolean = false,
                         val timeoutTicks: Int = 20, val firstInstall: Boolean = true,
                         val chainMax: Int = 5, val reducedChatLogs: Boolean = false,
                         val disableChatLogs: Boolean = false, val disableInRestrictedLocations: Boolean = true,
                         val etherwarpOverlay: EtherwarpOptions = EtherwarpOptions(),
-                        val smoothLandings: Boolean = false, val experimentalRepairs: Boolean = true,
-                        val outboundPrediction: Boolean = true) {
+                        val smoothLandings: Boolean = false, val outboundPrediction: Boolean = true,
+                        val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK) {
     init { require(timeoutTicks in 2..20); require(chainMax in 1..5) }
 }
 
@@ -40,7 +54,8 @@ class ZpbwSettingsStore(private val directory: Path,
                         }) {
     val path: Path = directory.resolve("config.json")
     private val gson = GsonBuilder().setPrettyPrinting().create()
-    private val retiredOptions = listOf("fast", "intentionalFailure", "experimentalPredictions")
+    private val retiredOptions = listOf("fast", "intentionalFailure", "experimentalPredictions",
+        "experimentalRepairs", "hotbarRecovery", "interruptedReplayRecovery", "landingMomentum")
     private data class ConfigDocument(val root: JsonObject, val original: ByteArray? = null)
     private fun existing(dir: Path = directory): ConfigDocument {
         val file = dir.resolve("config.json")
@@ -93,15 +108,16 @@ class ZpbwSettingsStore(private val directory: Path,
                 5
             }
         } ?: 5
+        val movingKey = root.get("movingChains")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
         val settings = ZpbwSettings(enabled = enabled, noSneakDelay = noSneakDelay,
             timeoutTicks = ticks, firstInstall = firstInstall, chainMax = chainMax,
             reducedChatLogs = option("reducedChatLogs"), disableChatLogs = option("disableChatLogs"),
             disableInRestrictedLocations = option("disableInRestrictedLocations", true),
             etherwarpOverlay = readOverlay(root), smoothLandings = option("smoothLandings"),
-            experimentalRepairs = option("experimentalRepairs", true), outboundPrediction = option("outboundPrediction", true))
+            outboundPrediction = option("outboundPrediction", true), movingChains = MovingChainMode.fromSaved(movingKey))
         if (hasConfig && (!root.has("firstInstall") || root.get("timeoutTicks")?.asInt != ticks ||
                 root.get("chainMax")?.toString() != chainMax.toString() ||
-                retiredOptions.any(root::has))) {
+                (root.has("movingChains") && movingKey != settings.movingChains.key) || retiredOptions.any(root::has))) {
             try {
                 preserveMigrationOriginal(document.original!!)
                 write(settings, root, strict = true)
@@ -154,8 +170,8 @@ class ZpbwSettingsStore(private val directory: Path,
         root.addProperty("disableChatLogs", settings.disableChatLogs)
         root.addProperty("disableInRestrictedLocations", settings.disableInRestrictedLocations)
         root.addProperty("smoothLandings", settings.smoothLandings)
-        root.addProperty("experimentalRepairs", settings.experimentalRepairs)
         root.addProperty("outboundPrediction", settings.outboundPrediction)
+        root.addProperty("movingChains", settings.movingChains.key)
         writeOverlay(root, settings.etherwarpOverlay)
         Files.createDirectories(directory)
         val temporary = Files.createTempFile(directory, "zpbw-config-", ".tmp")

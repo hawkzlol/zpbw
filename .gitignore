@@ -25,6 +25,7 @@ __pycache__/
 *.py[cod]
 /evidence/
 /private-fixtures/
+/References/
 /DB_Commands_ran.txt
 
 # Kotlin compiler session/cache files, including native build roots.

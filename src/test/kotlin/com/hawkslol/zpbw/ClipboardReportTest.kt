@@ -1,6 +1,9 @@
 package com.hawkslol.zpbw
 
 import java.util.concurrent.CompletableFuture
+import java.nio.file.Files
+import java.nio.file.Path
+import org.junit.jupiter.api.io.TempDir
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -8,6 +11,29 @@ import kotlin.test.assertEquals
 
 class ClipboardReportTest {
     private val report = "ZPBW troubleshooting report v1\nVersion: 1.0.3\nPosition: -1.5, 100.05, 12.5\n"
+
+    @Test fun largeUnicodeExportAndItsShorterReplacementAreComplete(@TempDir game: Path) {
+        val large = report + "α → 🌍\r\n".repeat(24_000)
+        val path = ClipboardReport.saveLatest(game, large)
+        assertEquals(game.resolve("logs/zpbw/latest.txt"), path)
+        assertTrue(large.toByteArray().contentEquals(Files.readAllBytes(path)))
+        assertEquals(path, ClipboardReport.saveLatest(game, report))
+        assertEquals(report, Files.readString(path))
+        Files.list(path.parent).use { assertEquals(listOf(path), it.toList()) }
+    }
+
+    @Test fun chatLinksOnlyToAReportThatWasActuallySaved(@TempDir game: Path) {
+        val file = game.resolve("logs/zpbw/latest.txt")
+        for (copied in listOf(true, false)) {
+            val message = ZpbwMessages.exportedLogs(LogExportResult(copied, file))
+            val link = message.siblings.last()
+            assertEquals("[Open report]", link.string)
+            assertEquals(file.toFile(), (link.style.clickEvent as net.minecraft.network.chat.ClickEvent.OpenFile).file())
+            val noFile = ZpbwMessages.exportedLogs(LogExportResult(copied, null))
+            assertFalse(noFile.string.contains("Open report"))
+            if (!copied) assertTrue(noFile.string.contains("Pasted logs to console instead."))
+        }
+    }
 
     @Test fun exactLinuxAndMacTextMatches() = assertTrue(ClipboardReport.matches(report, report))
     @Test fun windowsReadbackMatchesSubmittedReport() = assertTrue(ClipboardReport.matches(report, report.replace("\n", "\r\n")))
