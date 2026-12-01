@@ -175,4 +175,4 @@ The purpose of Blinkwarp is to make the period between clicking an etherwarp and
 
 ## Credits
 
-Developed by hawkzlol with assistance from OpenAI Codex.
+Developed by OpenAI Codex with assistance from hawkzlol.
