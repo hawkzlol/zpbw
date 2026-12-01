@@ -1,6 +1,6 @@
 # Zero Ping Blinkwarp!
 
-Immediately teleports you to your targeted block when you attempt an etherwarp.
+Immediately teleports you to your targeted block, and allows you to move around (non camera zpew), when you attempt an etherwarp.
 
 Zero Ping Blinkwarp predicts the result of your etherwarp locally and moves you there immediately, without waiting for the server's teleport response to make the full round trip first.
 
