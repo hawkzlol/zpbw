@@ -1,7 +1,5 @@
 # Zero Ping Blinkwarp!
 
-# No longer works as of 2026/12/12, the server will just lag you back. If you are too spiteful of an admin to make etherwarps feel slightly more decent on high ping, then I really hope you don't make it much further in life.
-
 Immediately teleports you to your targeted block, and allows you to move around (non camera zpew), when you attempt an etherwarp.
 
 Zero Ping Blinkwarp predicts the result of your etherwarp locally and moves you there immediately, without waiting for the server's teleport response to make the full round trip first.
