@@ -3,6 +3,11 @@
    <configuration>
       <verify-metadata>true</verify-metadata>
       <verify-signatures>false</verify-signatures>
+      <!-- Loom generates this ZIP locally. verifyFinalInputs checks every entry against
+           native-archive.json before compilation, independent of host ZIP metadata. -->
+      <trusted-artifacts>
+         <trust group="net.minecraft" name="minecraft-merged-11758013b2" version="26.4" file="minecraft-merged-11758013b2-26.4.jar"/>
+      </trusted-artifacts>
    </configuration>
    <components>
       <component group="at.yawk.lz4" name="lz4-java" version="1.12.1-mojang">

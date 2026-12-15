@@ -15,6 +15,9 @@ def digest(path):
 def verify():
     lane = Path(__file__).resolve().parent
     expected = json.loads((lane / "native-archive.json").read_bytes())
+    merged_module = "net.minecraft:minecraft-merged-11758013b2:26.4"
+    merged_path = (lane / ".gradle/loom-cache/minecraftMaven/net/minecraft"
+                   / "minecraft-merged-11758013b2/26.4" / expected["name"])
     report = json.loads((lane / "build/resolved-inputs.json").read_bytes())
     if set(report) != {"compileClasspath", "runtimeClasspath", "testCompileClasspath", "testRuntimeClasspath"}:
         raise ValueError("Incomplete resolved configuration inventory")
@@ -38,11 +41,15 @@ def verify():
                 raise ValueError("Dependency from another native root")
             with ZipFile(path) as jar:
                 names = jar.namelist()
+                owns_game = "net/minecraft/client/Minecraft.class" in names
+                if (entry["module"] == merged_module or path == merged_path or owns_game) and not (
+                        entry["module"] == merged_module and path == merged_path and owns_game):
+                    raise ValueError("Wrong native Loom archive owner or path")
                 for native in set(NATIVE_CLASSES).intersection(names):
                     owners[native].append(path)
                     if json.loads(jar.read('version.json'))['id'] != '26.4':
                         raise ValueError('Foreign native class owner')
-                if "net/minecraft/client/Minecraft.class" in names:
+                if owns_game:
                     classes.append(path)
                     if path.name != expected["name"] or json.loads(jar.read("version.json"))["id"] != "26.4":
                         raise ValueError("Wrong native dependency identity")

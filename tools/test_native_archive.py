@@ -53,7 +53,8 @@ class NativeArchiveTest(unittest.TestCase):
         preview = root / 'versions/mc26_4/.gradle/loom-cache/minecraftMaven' / self.path.name
         preview.parent.mkdir(parents=True)
         preview.touch()
-        self.assertEqual(preview, owned_archive(root, '26.4-pre-2', preview))
+        # Windows may spell the temp directory with a short name such as RUNNER~1.
+        self.assertEqual(preview.resolve(strict=True), owned_archive(root, '26.4-pre-2', preview))
         with self.assertRaisesRegex(ValueError, 'selected native Loom cache'):
             owned_archive(root, '26.3', preview)
 
