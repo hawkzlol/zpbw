@@ -1,6 +1,1 @@
-plugins {
-    id "net.fabricmc.fabric-loom"
-    id "org.jetbrains.kotlin.jvm"
-}
-ext.zpbwNativeTarget = '26.2'
-apply from: '../../gradle/zpbw-native.gradle'
+throw new GradleException('Minecraft 26.2 support ended before ZPBW 1.0.6. Use Minecraft 26.3 or 26.4.')

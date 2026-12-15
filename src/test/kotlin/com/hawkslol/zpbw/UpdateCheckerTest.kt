@@ -20,7 +20,7 @@ class UpdateCheckerTest {
         """{"name":${Gson().toJson(name)},"state":${Gson().toJson(state)},"size":$size,"browser_download_url":${Gson().toJson(url)}}"""
 
     private fun pair(version: String = "1.0.1", tag: String = "v$version") =
-        listOf(asset("26.2",version,tag),asset("26.3",version,tag)).joinToString(",", "[", "]")
+        listOf(asset("26.3",version,tag),asset("26.4",version,tag)).joinToString(",", "[", "]")
 
     private fun release(tag: String = "v1.0.1", draft: Boolean = false, prerelease: Boolean = false,
                         assets: String? = pair(tag.removePrefix("v"),tag)) = UpdateResponse(200,
@@ -32,7 +32,7 @@ class UpdateCheckerTest {
         return assertNotNull(checker.snapshot(), "The single background check did not complete")
     }
 
-    private fun result(local: String = "1.0.0", response: UpdateResponse = release(), target: String = "26.2"): UpdateCheckResult {
+    private fun result(local: String = "1.0.0", response: UpdateResponse = release(), target: String = "26.3"): UpdateCheckResult {
         val checker = UpdateChecker(local,target) { response }
         checker.start()
         return await(checker)
@@ -45,7 +45,7 @@ class UpdateCheckerTest {
         var workerDaemon = false
         val caller = Thread.currentThread()
         var background = false
-        val checker = UpdateChecker("1.0.0","26.3") {
+        val checker = UpdateChecker("1.0.0","26.4") {
             calls.incrementAndGet()
             workerDaemon = Thread.currentThread().isDaemon
             background = Thread.currentThread() !== caller
@@ -76,11 +76,11 @@ class UpdateCheckerTest {
             Triple("1.9.9", "v1.10.0", true),
             Triple("1.0.0", "v2.0.0", true),
             Triple("v1.0.0", "v1.0.0", false),
-            Triple("1.0.1", "1.0.0", false),
-            Triple("1.10.0", "1.9.99", false),
-            Triple("1.0.0+build.6", "1.0.0+build.7", false),
+            Triple("1.0.1", "v1.0.0", false),
+            Triple("1.10.0", "v1.9.99", false),
+            Triple("1.0.0+build.6", "v1.0.0+build.7", false),
             Triple("1.0.0-rc.1", "v1.0.0", true),
-            Triple("1.1.0-rc.1", "1.0.9", false),
+            Triple("1.1.0-rc.1", "v1.0.9", false),
             Triple("1.999999999999999999999.0", "v1.1000000000000000000000.0", true)
         )
         for ((local, remote, newer) in cases) {
@@ -90,7 +90,7 @@ class UpdateCheckerTest {
     }
 
     @Test fun availableResultContainsOnlyValidatedVersionAndLink() {
-        for (target in listOf("26.2","26.3")) {
+        for (target in listOf("26.3","26.4")) {
             val update = result(target=target)
             assertEquals(UpdateCheckStatus.AVAILABLE, update.status)
             assertEquals("1.0.1", update.version)
@@ -102,58 +102,162 @@ class UpdateCheckerTest {
     }
 
     @Test fun stable104CanUseItsOwnTagAlongsideTheLegacyPrerelease() {
-        val published = releases(release("v1.0.4", prerelease = true), release("1.0.4"))
-        for (target in listOf("26.2", "26.3")) {
-            val update = result("1.0.4-pre3", published, target)
-            assertEquals(UpdateCheckStatus.AVAILABLE, update.status)
+        for (target in listOf("26.3", "26.4")) {
+            val update = result("1.0.4-pre3", release("1.0.4"), target)
             assertEquals("1.0.4", update.version)
             assertFalse(update.prerelease)
             assertEquals("https://github.com/hawkzlol/zpbw/releases/download/1.0.4/zpbw-mc$target-1.0.4.jar", update.url)
-            assertEquals(UpdateCheckStatus.CURRENT, result("1.0.4", published, target).status)
+            assertEquals(UpdateCheckStatus.CURRENT, result("1.0.4", release("1.0.4"), target).status)
         }
         assertEquals(UpdateCheckStatus.NO_COMPATIBLE_ASSETS,
             result("1.0.3", release("1.0.4", assets = pair("1.0.4", "v1.0.4"))).status)
     }
 
-    @Test fun ignoresDraftButLabelsBothMetadataAndVersionPrereleases() {
-        assertEquals(UpdateCheckStatus.IGNORED_RELEASE,result(response=release(draft=true)).status)
-        for(response in listOf(release(prerelease=true),release("v2.0.0-rc.1"))) {
-            val update=result(response=response)
-            assertEquals(UpdateCheckStatus.AVAILABLE,update.status);assertTrue(update.prerelease)
+    @Test fun stableRejectsDraftsAndPrereleasesEvenWithBothAssets() {
+        for (response in listOf(release(draft = true), release(prerelease = true), release("v2.0.0-rc.1"),
+            release("v1.0.4", prerelease = true), release("mc26.4-pre-2-v2.0.0", prerelease = true),
+            release("mc26.4-rc-1-v2.0.0", prerelease = true))) {
+            assertEquals(UpdateCheckStatus.IGNORED_RELEASE, result(response = response).status)
         }
     }
-    private fun releases(vararg entries: UpdateResponse)=UpdateResponse(200,entries.joinToString(",","[","]"){it.body})
-    @Test fun selectsHighestCompleteNativePairFromBoundedListRegardlessOfPublicationOrder() {
-        val response=releases(release("v1.0.4-pre1",prerelease=true),release("v1.0.3"),
-            release("v1.0.4-pre2",prerelease=true),release("v9.0.0",draft=true))
-        for(target in listOf("26.2","26.3")) {
-            val update=result("1.0.4-pre1",response,target)
-            assertEquals("1.0.4-pre2",update.version);assertTrue(update.prerelease)
-            assertEquals("https://github.com/hawkzlol/zpbw/releases/download/v1.0.4-pre2/zpbw-mc$target-1.0.4-pre2.jar",update.url)
+
+    @Test fun stableUsesOnlyTheLatestEndpointAndInstalledGame() {
+        for (game in listOf("26.3", "26.4")) {
+            val requests = mutableListOf<String>()
+            val checker = UpdateChecker("1.0.5", game) {
+                requests += it.path
+                release("v1.0.6", assets = "[${asset(game, "1.0.6")}]")
+            }
+            checker.start()
+            assertEquals("1.0.6", await(checker).version)
+            assertEquals(listOf("/releases/latest"), requests)
         }
-        assertEquals(UpdateCheckStatus.NO_RELEASE,result(response=UpdateResponse(200,"[]")).status)
-        assertEquals(UpdateCheckStatus.CURRENT,result("1.0.4-pre2",response).status)
-        val incomplete=release("v1.0.5-pre1",prerelease=true,assets="[${asset("26.2","1.0.5-pre1")}]")
-        assertEquals("1.0.4-pre2",result(response=releases(incomplete,release("v1.0.4-pre2",prerelease=true))).version)
     }
-    @Test fun prereleasePrecedenceAndLegacyPre1DoNotCreateDowngradeNotices() {
-        for((local,remote,newer) in listOf(
-            Triple("1.0.4-pre1","v1.0.4-pre2",true),Triple("1.0.4-pre2","v1.0.4-pre1",false),
-            Triple("1.0.4-pre2","v1.0.4-pre10",true),Triple("1.0.4-rc.2","v1.0.4-rc.10",true),
-            Triple("1.0.4-rc.10","v1.0.4-rc.2",false),Triple("1.0.4-rc.1","v1.0.4-rc.1.1",true),
-            Triple("1.0.4-alpha","v1.0.4-beta",true),Triple("1.0.4","v1.0.4-pre2",false)
-        )) assertEquals(if(newer)UpdateCheckStatus.AVAILABLE else UpdateCheckStatus.CURRENT,
-            result(local,release(remote,prerelease=true)).status,"$local -> $remote")
-        assertEquals(UpdateCheckStatus.CURRENT,result("1.0.4-pre2",release("v1.0.4",prerelease=true)).status)
-        val stable=result("1.0.4-pre2",release("v1.0.4"))
-        assertEquals(UpdateCheckStatus.AVAILABLE,stable.status);assertFalse(stable.prerelease)
-        assertEquals(UpdateCheckStatus.TOO_LARGE,result(response=releases(*Array(11){release()})).status)
+
+    private val previewGame = "26.4-pre-2"
+    private val previewPrefix = "mc$previewGame-v"
+    private val refsPath = "/git/matching-refs/tags/$previewPrefix"
+
+    private fun refs(vararg tags: String): UpdateResponse = UpdateResponse(200, tags.joinToString(",", "[", "]") {
+        """{"ref":${Gson().toJson("refs/tags/$it")},"url":"https://untrusted.invalid/unused"}"""
+    })
+
+    private fun previewRelease(version: String, tag: String = previewPrefix + version, draft: Boolean = false,
+                               prerelease: Boolean = true, assets: String = "[${asset(previewGame, version, tag)}]") =
+        release(tag, draft, prerelease, assets)
+
+    private fun previewResult(refs: UpdateResponse, byTag: Map<String, UpdateResponse> = emptyMap(),
+                              local: String = "1.0.6-pre.1", game: String = previewGame): Pair<UpdateCheckResult, List<String>> {
+        val requests = mutableListOf<UpdateRequest>()
+        val checker = UpdateChecker(local, game) { request ->
+            requests += request
+            if (request.path == "/git/matching-refs/tags/mc$game-v") refs
+            else byTag[request.path.removePrefix("/releases/tags/")] ?: UpdateResponse(404)
+        }
+        checker.start()
+        val result = await(checker)
+        assertEquals(1, requests.map { it.deadlineNanos }.distinct().size)
+        return result to requests.map { it.path }
+    }
+
+    @Test fun previewUsesHighestExactGameSemverAndOnlyLocallyConstructedRequests() {
+        val two = previewPrefix + "1.0.6-pre.2"
+        val ten = previewPrefix + "1.0.6-pre.10"
+        val (result, requests) = previewResult(refs(two, "mc26.4-pre-3-v2.0.0", "v9.0.0", ten,
+            "mc26.4-v2.0.0", previewPrefix + "v4.0.0", previewPrefix + "3.0.0-01",
+            previewPrefix + "2.0.0/../x", previewPrefix + "1.0.6-pre.1"),
+            mapOf(two to previewRelease("1.0.6-pre.2"), ten to previewRelease("1.0.6-pre.10")))
+        assertEquals(UpdateCheckStatus.AVAILABLE, result.status)
+        assertEquals("1.0.6-pre.10", result.version)
+        assertTrue(result.prerelease)
+        assertEquals("https://github.com/hawkzlol/zpbw/releases/download/$ten/zpbw-mc$previewGame-1.0.6-pre.10.jar", result.url)
+        assertEquals(listOf(refsPath, "/releases/tags/$ten"), requests)
+    }
+
+    @Test fun pre2AndRc1DiscoverOnlyTheirOwnTagAndOfferOnlyTheirOwnAsset() {
+        val version = "1.0.6-pre.2"
+        for ((game, peer) in listOf(previewGame to "26.4-rc-1", "26.4-rc-1" to previewGame)) {
+            val tag = "mc$game-v$version"
+            val own = asset(game, version, tag)
+            val foreign = asset(peer, version, tag)
+            val metadata = release(tag, prerelease = true, assets = "[$foreign,$own]")
+            val (update, paths) = previewResult(refs("mc$peer-v9.0.0", "v10.0.0", "mc26.4-rc-2-v11.0.0", tag),
+                mapOf(tag to metadata), game = game)
+            val filename = "zpbw-mc$game-$version.jar"
+            assertEquals(UpdateCheckResult(UpdateCheckStatus.AVAILABLE, version,
+                "https://github.com/hawkzlol/zpbw/releases/download/$tag/$filename", true), update)
+            assertEquals(listOf("/git/matching-refs/tags/mc$game-v", "/releases/tags/$tag"), paths)
+        }
+    }
+
+    @Test fun previewCannotSwitchGamesOrChannelsWhenOwnReleaseIsMissingOrMislabeled() {
+        val version = "1.0.6-pre.2"
+        for ((game, peer) in listOf(previewGame to "26.4-rc-1", "26.4-rc-1" to previewGame)) {
+            val tag = "mc$game-v$version"
+            val peerTag = "mc$peer-v$version"
+            val own = "[${asset(game, version, tag)}]"
+            val refsPath = "/git/matching-refs/tags/mc$game-v"
+            val (absent, requests) = previewResult(refs(peerTag, "v2.0.0"), game = game)
+            assertEquals(UpdateCheckStatus.NO_RELEASE, absent.status)
+            assertEquals(listOf(refsPath), requests)
+            for (bad in listOf(release(peerTag, prerelease = true, assets = own),
+                release(tag, prerelease = true, assets = "[${asset(peer, version, tag)}]"),
+                release(tag, prerelease = false, assets = own), release("v2.0.0"))) {
+                val (update, paths) = previewResult(refs(tag, peerTag), mapOf(tag to bad), game = game)
+                assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS), update)
+                assertEquals(listOf(refsPath, "/releases/tags/$tag"), paths)
+            }
+        }
+    }
+
+    @Test fun previewRequiresMatchingPublishedTagAndUniqueUploadedOwnAsset() {
+        val version = "1.0.6-pre.10"
+        val tag = previewPrefix + version
+        val fallback = previewPrefix + "1.0.6-pre.2"
+        val own = asset(previewGame, version, tag)
+        val invalid = listOf(UpdateResponse(404), previewRelease(version, draft = true),
+            previewRelease(version, prerelease = false), previewRelease(version, tag = "mc26.4-pre-3-v$version"),
+            previewRelease(version, tag = fallback), previewRelease(version, assets = "[]"),
+            previewRelease(version, assets = "[$own,$own]"),
+            previewRelease(version, assets = "[${asset(previewGame, version, tag, state = "uploading")}]"),
+            previewRelease(version, assets = "[${asset(previewGame, version, tag, size = "0")}]"),
+            previewRelease(version, assets = "[${asset("26.4", version, tag)}]"),
+            previewRelease(version, assets = "[${asset(previewGame, version, tag, url = "https://untrusted.invalid/x")}]"))
+        for (bad in invalid) {
+            val (result, requests) = previewResult(refs(fallback, tag), mapOf(
+                tag to bad, fallback to previewRelease("1.0.6-pre.2")))
+            assertEquals("1.0.6-pre.2", result.version)
+            assertEquals(listOf(refsPath, "/releases/tags/$tag", "/releases/tags/$fallback"), requests)
+        }
+    }
+
+    @Test fun previewStopsAtThreeReleasesAndNeverReportsAnIncompleteLookupAsCurrent() {
+        val tags = (2..5).map { previewPrefix + "1.0.6-pre.$it" }
+        val (result, requests) = previewResult(refs(*tags.toTypedArray()), mapOf(tags.first() to previewRelease("1.0.6-pre.2")))
+        assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS), result)
+        assertEquals(listOf(refsPath) + tags.reversed().take(3).map { "/releases/tags/$it" }, requests)
+        val tooLarge = previewResult(refs(*Array(33) { tags.first() }))
+        assertEquals(UpdateCheckStatus.TOO_LARGE, tooLarge.first.status)
+        assertEquals(listOf(refsPath), tooLarge.second)
+        val partial = previewResult(refs(tags.first()).copy(hasNextPage = true))
+        assertEquals(UpdateCheckStatus.TOO_LARGE, partial.first.status)
+        assertEquals(listOf(refsPath), partial.second)
+        assertEquals(UpdateCheckStatus.TOO_LARGE, previewResult(UpdateResponse(200, "x".repeat(65_537))).first.status)
+        assertEquals(UpdateCheckStatus.INVALID_RESPONSE, previewResult(UpdateResponse(200, "{}")).first.status)
+        assertEquals(UpdateCheckStatus.INVALID_RESPONSE, previewResult(UpdateResponse(200, """[{"ref":"x","ref":"y"}]""")).first.status)
+        assertEquals(UpdateCheckStatus.HTTP_ERROR, previewResult(UpdateResponse(429)).first.status)
+    }
+
+    @Test fun previewIgnoresEqualOrOlderRefsAndOtherGameOrFinalTags() {
+        val (_, requests) = previewResult(refs("mc26.4-pre-3-v1.0.6-pre.2", "v2.0.0", "mc26.4-v2.0.0",
+            previewPrefix + "1.0.6-pre.1", previewPrefix + "1.0.6-pre1+other", previewPrefix + "1.0.5"))
+        assertEquals(listOf(refsPath), requests)
     }
 
     @Test fun invalidInstalledVersionDoesNotMakeAnyNetworkRequest() {
         for (version in listOf("unknown", "1.0", "01.0.0", "1.0.0-01", "1.0.0+", "1.0.0\n", "9".repeat(129))) {
             val calls = AtomicInteger()
-            val checker = UpdateChecker(version,"26.2") { calls.incrementAndGet(); release() }
+            val checker = UpdateChecker(version,"26.3") { calls.incrementAndGet(); release() }
             checker.start()
             assertEquals(UpdateCheckStatus.INVALID_VERSION, await(checker).status, version)
             assertEquals(0, calls.get())
@@ -194,7 +298,7 @@ class UpdateCheckerTest {
 
     @Test fun networkFailureDoesNotLeakExceptionTextOrRetry() {
         val calls = AtomicInteger()
-        val checker = UpdateChecker("1.0.0","26.2") { calls.incrementAndGet(); throw IOException("private proxy details") }
+        val checker = UpdateChecker("1.0.0","26.3") { calls.incrementAndGet(); throw IOException("private proxy details") }
         checker.start()
         val value = await(checker)
         assertEquals(UpdateCheckResult(UpdateCheckStatus.NETWORK_ERROR), value)
@@ -204,49 +308,42 @@ class UpdateCheckerTest {
     }
 
     @Test fun remoteUrlMustBeTheExactCanonicalNativeAssetWithoutAnyFallback() {
-        val expected="https://github.com/hawkzlol/zpbw/releases/download/v1.0.1/zpbw-mc26.2-1.0.1.jar"
+        val expected="https://github.com/hawkzlol/zpbw/releases/download/v1.0.1/zpbw-mc26.3-1.0.1.jar"
         val unsafe = listOf(
             expected.replace("https:","http:"), expected.replace("github.com","github.com.evil.invalid"),
             expected.replace("github.com","github.com@evil.invalid"),expected.replace("github.com","user@github.com"),
-            expected.replace("github.com","github.com:443"),expected.replace("hawkzlol/zpbw","other/repo"),
-            expected.replace("/v1.0.1/","/v1.0.0/"), expected.replace("mc26.2","mc26.3"),
+            expected.replace("github.com","github.com:443"),expected.replace("github.com","github.com:"),
+            expected.replace("hawkzlol/zpbw","other/repo"),
+            expected.replace("/v1.0.1/","/v1.0.0/"), expected.replace("mc26.3","mc26.4"),
             expected.replace("/download/","/download/../download/"), expected.replace("/download/","/download/%2e%2e/download/"),
-            expected.replace("/download/","/download\\"),expected.replace("mc26.2","mc26%2e2"),
+            expected.replace("/download/","/download\\"),expected.replace("mc26.3","mc26%2e2"),
             "$expected?redirect=elsewhere", "$expected#fragment", "$expected/extra", "$expected/",
             "https://github.com/hawkzlol/zpbw/releases/latest",
             "https://github.com/hawkzlol/zpbw/releases/tag/v1.0.1",
             "javascript:alert(1)", "//github.com/hawkzlol/zpbw/releases/latest", "garbage")
-        for (url in unsafe) for (target in listOf("26.2","26.3")) {
-            val value=result(response=release(assets="[${asset("26.2",url=url)},${asset("26.3")}]"),target=target)
-            assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS),value,url)
+        for (url in unsafe) {
+            val response = release(assets = "[${asset("26.3", url = url)},${asset("26.4")}]")
+            assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS), result(response = response), url)
+            assertEquals(UpdateCheckStatus.AVAILABLE, result(response = response, target = "26.4").status, url)
         }
     }
 
-    @Test fun missingWrongDuplicateAndLegacyAssetsRemainQuietForBothLanes() {
-        val invalid=listOf<String?>(null,"[]","[${asset("26.2")}]","[${asset("26.3")}]",
-            "[${asset("26.2")},${asset("26.2")},${asset("26.3")}]",
-            "[${asset("26.2")},${asset("26.3")},${asset("26.3")}]",
-            "[${asset("26.2",version="1.0.0")},${asset("26.3")}]",
-            "[${asset("26.2",name="zpbw-1.0.1.jar")},${asset("26.3")}]",
-            "[${asset("26.2",name="zpbw-mc26.2-1.0.1-sources.jar")},${asset("26.3",name="zpbw-mc26.3-1.0.1-debug.jar")}]",
-            "[${asset("26.2",state="new")},${asset("26.3")}]",
-            "[${asset("26.2")},${asset("26.3",state="uploading")}]",
-            "[${asset("26.2",size="0")},${asset("26.3")}]",
-            "[${asset("26.2")},${asset("26.3",size="-1")}]",
-            "[${asset("26.2",size="1.5")},${asset("26.3")}]",
-            "[${asset("26.2",size="null")},${asset("26.3")}]",
-            "[${asset("26.2",size="true")},${asset("26.3")}]",
-            "[${asset("26.2",size="\"123\"")},${asset("26.3")}]",
-            "[${asset("26.2",size="9223372036854775808")},${asset("26.3")}]",
-            "[{\"name\":\"zpbw-mc26.2-1.0.1.jar\"},${asset("26.3")}]")
-        for (assets in invalid) for (target in listOf("26.2","26.3"))
-            assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS),result(response=release(assets=assets),target=target),assets)
-        assertEquals(UpdateCheckStatus.NO_COMPATIBLE_ASSETS,result(response=release("1.0.1")).status)
+    @Test fun validatesOnlyTheInstalledLanesExactAsset() {
+        for (game in listOf("26.3", "26.4")) {
+            val other = if (game == "26.3") "26.4" else "26.3"
+            val invalid = listOf(null, "[]", "[${asset(other)}]", "[${asset(game)},${asset(game)}]",
+                "[${asset(game, version = "1.0.0")}]", "[${asset(game, name = "zpbw-1.0.1.jar")}]",
+                "[${asset(game, name = "zpbw-mc$game-1.0.1-sources.jar")}]", "[${asset(game, state = "uploading")}]") +
+                listOf("0", "-1", "1.5", "null", "true", "\"123\"", "9223372036854775808").map { "[${asset(game, size = it)}]" }
+            for (assets in invalid)
+                assertEquals(UpdateCheckResult(UpdateCheckStatus.NO_COMPATIBLE_ASSETS), result(response = release(assets = assets), target = game), assets)
+        }
+        assertEquals(UpdateCheckStatus.NO_COMPATIBLE_ASSETS, result(response = release("1.0.1")).status)
     }
 
     @Test fun unrelatedAssetsDoNotReplaceOrInvalidateACompletePair() {
-        val assets="[${asset("26.2")},${asset("26.3")},${asset("26.2",name="zpbw-mc26.2-1.0.1-sources.jar")}]"
-        for (target in listOf("26.2","26.3"))
+        val assets="[${asset("26.3")},${asset("26.4")},${asset("26.3",name="zpbw-mc26.3-1.0.1-sources.jar")}]"
+        for (target in listOf("26.3","26.4"))
             assertEquals(UpdateCheckStatus.AVAILABLE,result(response=release(assets=assets),target=target).status)
     }
 
@@ -254,7 +351,7 @@ class UpdateCheckerTest {
         val response=release()
         val withUntrustedMetadata=response.copy(body=response.body.dropLast(1)+
             ""","body":"private release notes","html_url":"https://untrusted.invalid/redirect"}""")
-        for (target in listOf("26.2","26.3")) {
+        for (target in listOf("26.3","26.4")) {
             val value=result(response=withUntrustedMetadata,target=target)
             assertEquals(UpdateCheckStatus.AVAILABLE,value.status)
             assertEquals("https://github.com/hawkzlol/zpbw/releases/download/v1.0.1/zpbw-mc$target-1.0.1.jar",value.url)
@@ -262,11 +359,11 @@ class UpdateCheckerTest {
         }
         val overlongUrl="https://github.com/"+"x".repeat(2_049)
         assertEquals(UpdateCheckStatus.NO_COMPATIBLE_ASSETS,
-            result(response=release(assets="[${asset("26.2",url=overlongUrl)},${asset("26.3")}]" )).status)
+            result(response=release(assets="[${asset("26.3",url=overlongUrl)},${asset("26.4")}]" )).status)
     }
 
     @Test fun unsupportedNativeTargetDoesNotFetchOrChooseAnotherLane() {
-        for (target in listOf("26.1","26.3.1","26.2 ","unknown","")) {
+        for (target in listOf("26.1","26.4.1","26.2","26.4-pre-3","26.4-rc.1","26.4-rc-2","26.3 ","unknown","")) {
             val calls=AtomicInteger()
             val checker=UpdateChecker("1.0.0",target) { calls.incrementAndGet(); release() }
             checker.start()
@@ -290,7 +387,7 @@ class UpdateCheckerTest {
 
     @Test fun timeoutFailureIsBoundedQuietAndDoesNotRetry() {
         val calls=AtomicInteger()
-        val checker=UpdateChecker("1.0.0","26.3") { calls.incrementAndGet(); throw SocketTimeoutException("private timeout") }
+        val checker=UpdateChecker("1.0.0","26.4") { calls.incrementAndGet(); throw SocketTimeoutException("private timeout") }
         checker.start()
         assertEquals(UpdateCheckResult(UpdateCheckStatus.NETWORK_ERROR),await(checker))
         checker.start(); assertEquals(1,calls.get())

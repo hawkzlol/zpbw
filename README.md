@@ -1,5 +1,7 @@
 # Zero Ping Blinkwarp!
 
+**ZPBW 1.0.6 adds Minecraft 26.4 support and keeps 26.3.** Minecraft 26.2 support ended with [1.0.5](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.5).
+
 Immediately teleports you to your targeted block, and allows you to move around (non camera zpew), when you attempt an etherwarp.
 
 Zero Ping Blinkwarp predicts the result of your etherwarp locally and moves you there immediately, without waiting for the server's teleport response to make the full round trip first.
@@ -18,16 +20,12 @@ Server lag compensation and hotbar and replay recovery run automatically. Outbou
 
 ## Installation
 
-Download **[ZPBW 1.0.5](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.5)** from GitHub Releases.
-
-ZPBW is a client-side Fabric mod for **Minecraft Java 26.2 and 26.3**, requiring **Java 25**, **Fabric API** and **Fabric Language Kotlin 1.13.13+kotlin.2.4.10 or newer**.
-
-Choose exactly one matching JAR:
+Download **[ZPBW 1.0.6](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.6)** for your Minecraft version. You need **Java 25**, **Fabric API** and **Fabric Language Kotlin 1.13.13+kotlin.2.4.10 or newer**.
 
 | Minecraft | Download | Minimum Fabric Loader | Minimum Fabric API |
 | --- | --- | --- | --- |
-| 26.2 | `zpbw-mc26.2-1.0.5.jar` | 0.19.3 | 0.155.2+26.2 |
-| 26.3 | `zpbw-mc26.3-1.0.5.jar` | 0.19.5 | 0.165.0+26.3 |
+| 26.3 | [zpbw-mc26.3-1.0.6.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.6/zpbw-mc26.3-1.0.6.jar) | 0.19.5 | 0.165.0+26.3 |
+| 26.4 | [zpbw-mc26.4-1.0.6.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.6/zpbw-mc26.4-1.0.6.jar) | 0.20.1 | 0.169.1+26.4 |
 
 Put the matching JAR and dependencies in `mods`, removing the previous standalone ZPBW JAR. Keep your configuration. Prediction and NoSneakDelay default to off on a fresh installation. Blackwell is not required.
 
@@ -59,13 +57,15 @@ Timeouts count every nonzero server Ping packet and require a minimum number of 
 
 ## Update notifications
 
-ZPBW checks up to ten recent GitHub releases once per client session, in the background, including prereleases. If a newer version contains the complete pair of exact native install artifacts, a notification appears a few seconds after you join SkyBlock, like the first-install welcome. Prerelease notices are orange and make clear that updating is optional, but recommended. It does not download or install updates.
+ZPBW checks the latest stable GitHub release once per session. If there's a newer JAR for your Minecraft version, a notification appears after you join SkyBlock.
 
-No release, an inaccessible repository or a failed request means no update notification.
+If you're on 1.0.5, download 1.0.6 manually. The old checker requires a 26.2 JAR before it can offer an update.
 
 SkyBlock detection reads Minecraft's sidebar and tab list directly. It does not require another SkyBlock mod or inherit another mod's developer overrides.
 
 ## Reporting a problem
+
+**Known issue.** With the AutoStep Talisman enabled, releasing sneak immediately after a Blinkwarp may cause lagback.
 
 Run `/zpbw logs` after the problem occurs, **before closing Minecraft**, and include the copied text in a [bug report](https://github.com/hawkzlol/zpbw/issues/new?template=bug_report.yml). Explain what you clicked, what you expected and what happened instead. A short clip can help with movement or interaction problems.
 
@@ -73,15 +73,13 @@ Diagnostics are kept in a bounded in-memory buffer for the current launch; ZPBW 
 
 ## Building from source
 
-With Java 25 installed:
+With Java 25 installed, run:
 
 ```sh
-python tools/verify_dual_native.py
+python tools/verify_supported_native.py
 ```
 
-This tree builds 1.0.5 independently for Minecraft Java 26.2 and 26.3 using Java 25. The command cleans, tests, builds and validates both native roots, then collects a matching immutable pair under `artifacts/native-pairs/<run-id>/`. Install only the JAR matching your exact Minecraft version. The build tool labels a freshly collected pair **BUILT_UNQUALIFIED** until it is tested in game. See [native build and validation](docs/dual-native-1.0.3.md).
-
-See [validation and known limitations](docs/validation-1.0.3.md) for the release checks. Compilation alone is not functional verification.
+This runs a clean build and the tests for Minecraft 26.3 and 26.4. Find both JARs and the verification report in `artifacts/supported-builds/`. The 26.3 build uses Gradle 9.6.0 and Loom 1.17.11. The 26.4 build uses Gradle 9.8.0 and Loom 1.19.7.
 
 # How it works, and why.
 

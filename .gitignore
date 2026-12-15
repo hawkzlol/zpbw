@@ -16,6 +16,8 @@
 local.properties
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
+!versions/mc26_4_final/gradle/wrapper/gradle-wrapper.jar
+!versions/mc26_4_rc1/gradle/wrapper/gradle-wrapper.jar
 
 # Local exact-build receipts include machine-specific dependency paths.
 /artifacts/

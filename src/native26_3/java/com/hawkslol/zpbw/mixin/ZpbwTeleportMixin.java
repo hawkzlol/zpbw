@@ -9,6 +9,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -36,6 +37,14 @@ public abstract class ZpbwTeleportMixin {
         original.call(connection, response);
         ZpbwRuntime.nativeResponse(connection, response, genuine);
     }
+    @WrapMethod(method = "handleSetEntityData")
+    private void zpbw$bowMetadata(ClientboundSetEntityDataPacket packet, Operation<Void> original) {
+        Object token = ZpbwRuntime.beforeBowMetadata(getConnection(), packet, ZpbwLivingEntityAccessor.zpbw$getLivingFlags().id());
+        boolean completed = false;
+        try { original.call(packet); completed = true; }
+        finally { ZpbwRuntime.afterBowMetadata(token, completed); }
+    }
+
     @WrapMethod(method = "handleMovePlayer")
     private void zpbw$genuineScope(ClientboundPlayerPositionPacket packet, Operation<Void> original) {
         boolean complete = false;

@@ -1,43 +1,53 @@
 {
-  "productVersion": "1.0.5",
+  "productVersion": "1.0.6",
   "modId": "zpbw",
   "java": 25,
   "kotlin": "2.4.10",
   "loom": "1.17.11",
   "gradle": "9.6.0",
   "fabricLanguageKotlin": "1.13.13+kotlin.2.4.10",
-  "targets": {
-    "26.2": {
-      "projectRoot": "versions/mc26_2",
-      "sourceRoot": "src/native26_2",
-      "testRoot": "src/native26_2Test",
-      "loader": "0.19.3",
-      "fabricApi": "0.155.2+26.2",
-      "requiredNativeFiles": [
+  "previewVerification": {
+    "lane": "26.4",
+    "productVersion": "1.0.6-pre.1",
+    "minecraft": "26.4-pre-2",
+    "loaderMinecraftPredicate": "=26.4-pre.2",
+    "projectRoot": "versions/mc26_4",
+    "loader": "0.20.1",
+    "fabricApi": "0.167.1+26.4",
+    "sourceOwnership": {
+      "reference": "26.3",
+      "nativeRoot": "src/native26_4",
+      "overrides": [
         "kotlin/com/hawkslol/zpbw/nativebridge/NativeIdentity.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeTeleportContract.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativePacketSemantics.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeGameAccess.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeOverlayPipeline.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeTextFocus.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeReportClipboard.kt"
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeGuiTexture.kt",
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeSettingsScreen.kt",
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeOverlayRendering.kt",
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeUiSound.kt"
       ],
-      "replacements": []
+      "supersededAliases": {
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeOverlayPipeline.kt": "kotlin/com/hawkslol/zpbw/nativebridge/NativeOverlayRendering.kt"
+      }
     },
+    "installable": false
+  },
+  "targets": {
     "26.3": {
       "projectRoot": "versions/mc26_3",
       "sourceRoot": "src/native26_3",
       "testRoot": "src/native26_3Test",
       "loader": "0.19.5",
       "fabricApi": "0.165.0+26.3",
+      "commonSourceRoot": "src/common26_3_26_4",
+      "commonFiles": [
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeTextFocus.kt",
+        "kotlin/com/hawkslol/zpbw/nativebridge/NativeReportClipboard.kt"
+      ],
       "requiredNativeFiles": [
         "kotlin/com/hawkslol/zpbw/nativebridge/NativeIdentity.kt",
         "kotlin/com/hawkslol/zpbw/nativebridge/NativeTeleportContract.kt",
         "kotlin/com/hawkslol/zpbw/nativebridge/NativePacketSemantics.kt",
         "kotlin/com/hawkslol/zpbw/nativebridge/NativeGameAccess.kt",
         "kotlin/com/hawkslol/zpbw/nativebridge/NativeOverlayPipeline.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeTextFocus.kt",
-        "kotlin/com/hawkslol/zpbw/nativebridge/NativeReportClipboard.kt",
         "java/com/hawkslol/zpbw/mixin/ZpbwHotbarDropMixin.java",
         "java/com/hawkslol/zpbw/mixin/ZpbwSneakSampleMixin.java",
         "java/com/hawkslol/zpbw/mixin/ZpbwSourceTickMixin.java",
@@ -51,6 +61,43 @@
         "java/com/hawkslol/zpbw/mixin/ZpbwTeleportMixin.java",
         "java/com/hawkslol/zpbw/mixin/ZpbwOverlayPriorityMixin.java"
       ]
+    }
+  },
+  "supportedMinecraft": [
+    "26.3",
+    "26.4"
+  ],
+  "retiredMinecraft": {
+    "26.2": {
+      "lastProductVersion": "1.0.5",
+      "retiredStartingWith": "1.0.6"
+    }
+  },
+  "historicalPreviews": [
+    {
+      "lane": "26.4",
+      "minecraft": "26.4-rc-1",
+      "projectRoot": "versions/mc26_4_rc1",
+      "productVersion": "1.0.6-rc.2",
+      "publication": "private"
+    }
+  ],
+  "finalNative": {
+    "lane": "26.4",
+    "minecraft": "26.4",
+    "loaderMinecraftPredicate": "=26.4",
+    "projectRoot": "versions/mc26_4_final",
+    "productVersion": "1.0.6",
+    "sourceRoot": "src/native26_4_final",
+    "loader": "0.20.1",
+    "fabricApi": "0.169.1+26.4",
+    "updateChannel": "stable",
+    "toolchain": {
+      "java": 25,
+      "gradle": "9.8.0",
+      "loom": "1.19.7",
+      "kotlin": "2.4.10",
+      "fabricLanguageKotlin": "1.13.13+kotlin.2.4.10"
     }
   }
 }

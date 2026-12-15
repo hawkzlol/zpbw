@@ -2,6 +2,7 @@ package com.hawkslol.zpbw.overlay
 
 import com.hawkslol.zpbw.SkyblockDetector
 import com.hawkslol.zpbw.ZpbwRuntime
+import com.hawkslol.zpbw.nativebridge.createUiSound
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.multiplayer.ClientPacketListener
@@ -11,7 +12,6 @@ import net.minecraft.client.sounds.SoundEngine
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.network.protocol.game.ClientboundSoundPacket
 import net.minecraft.resources.Identifier
-import net.minecraft.sounds.SoundEvent
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.world.phys.Vec3
 
@@ -83,7 +83,7 @@ internal object EtherwarpAudio {
 
     private fun start(id: Identifier, options: EtherwarpOptions): SimpleSoundInstance? = runCatching {
         val manager = Minecraft.getInstance().soundManager
-        val instance = SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(id), options.soundPitch, options.soundVolume)
+        val instance = createUiSound(id, options.soundPitch, options.soundVolume)
         instance.takeIf { manager.play(it) == SoundEngine.PlayResult.STARTED }
     }.getOrNull()
 

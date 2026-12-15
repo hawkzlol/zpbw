@@ -12,6 +12,19 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LocalPlayer.class)
 public abstract class ZpbwSourceTickMixin {
+    @WrapMethod(method = "move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V")
+    private void zpbw$observeStep(net.minecraft.world.entity.MoverType type, net.minecraft.world.phys.Vec3 motion, Operation<Void> original) {
+        LocalPlayer player = (LocalPlayer)(Object)this;
+        Object token = ZpbwRuntime.beginFlatMove(player, type, motion);
+        boolean completed = false;
+        try {
+            original.call(type, motion);
+            completed = true;
+        } finally {
+            ZpbwRuntime.finishFlatMove(token, player, motion, completed);
+        }
+    }
+
     @WrapMethod(method = "tick")
     private void zpbw$queuedPhysicsInput(Operation<Void> original) {
         ZpbwRuntime.beginQueuedPhysicsTick((LocalPlayer)(Object)this);

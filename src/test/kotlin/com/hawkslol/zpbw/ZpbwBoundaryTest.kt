@@ -52,7 +52,7 @@ class ZpbwBoundaryTest {
     @Test fun originalNativePairAndNoInventedResponses() {
         val mixin = root.resolve("src/main/java/com/hawkslol/zpbw/mixin/ZpbwTeleportMixin.java").readText()
         assertContains(mixin, "shift = At.Shift.AFTER")
-        assertContains(mixin, "require = ${if (EffectiveSources.nativeTarget == "26.2") 2 else 1}")
+        assertContains(mixin, "require = ${root.productContract.responseCount}")
         assertContains(mixin, "original.call(connection, response)")
         listOf("ServerboundAcceptTeleportationPacket(", "ServerboundMovePlayerPacket.PosRot(", "ServerboundClientTickEndPacket(", "ServerboundPongPacket(").forEach { assertFalse(runtime.contains(it)) }
         assertContains(runtime, "p.stream.send(original.packet)")

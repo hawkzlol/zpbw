@@ -1,8 +1,1 @@
-pluginManagement {
-    repositories { maven { url = "https://maven.fabricmc.net/" }; gradlePluginPortal(); mavenCentral() }
-    plugins {
-        id "net.fabricmc.fabric-loom" version "1.17.11"
-        id "org.jetbrains.kotlin.jvm" version "2.4.10"
-    }
-}
-rootProject.name = "zpbw-mc26_2"
+throw new GradleException('Minecraft 26.2 support ended before ZPBW 1.0.6. Use Minecraft 26.3 or 26.4.')

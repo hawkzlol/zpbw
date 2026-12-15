@@ -1,9 +1,12 @@
 plugins { id 'base' }
 
-// Collection happens only after the explicit verifier has passed both native lanes.
-tasks.register('verifyDualNative', Exec) {
+// Verify the maintained 26.3 and exact 26.4 native lanes independently.
+tasks.register('verifySupportedNative', Exec) {
     workingDir projectDir
-    commandLine 'python', file('tools/verify_dual_native.py')
+    commandLine 'python', file('tools/verify_supported_native.py')
 }
-tasks.register('test') { dependsOn 'verifyDualNative' }
-tasks.named('build') { dependsOn 'verifyDualNative' }
+tasks.register('test') { dependsOn 'verifySupportedNative' }
+tasks.named('build') { dependsOn 'verifySupportedNative' }
+
+// Preserve the old task name as an alias to the maintained supported-version command.
+tasks.register('verifyDualNative') { dependsOn 'verifySupportedNative' }

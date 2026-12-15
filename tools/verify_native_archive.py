@@ -8,7 +8,19 @@ import zipfile
 EXPECTED = {
     '26.2': ('minecraft-merged-043a8b3edf-26.2.jar', 'b3e62675792b62db3b246dfa9b82f961ab8322cfefe2016cb8b839d1e472a079'),
     '26.3': ('minecraft-merged-7e9a32a5b8-26.3.jar', 'a961f8594b91cede0fad7292b1b15bc5e767a50552212556e475c98c286d1853'),
+    '26.4-pre-2': ('minecraft-merged-21ab539485-26.4-pre-2.jar', '9f2639b1b381478d14b1af191c0b4f08ff3f33c611ed085242724a4fa7bf458f'),
 }
+
+# Lane directory names remain stable across prereleases. Archive identity uses the exact game ID.
+LANE_DIRECTORIES = {'26.2': 'mc26_2', '26.3': 'mc26_3', '26.4-pre-2': 'mc26_4'}
+
+
+def owned_archive(root, native, path):
+    resolved = path.resolve(strict=True)
+    owner = root.resolve() / 'versions' / LANE_DIRECTORIES[native] / '.gradle/loom-cache/minecraftMaven'
+    if owner.resolve() != owner or not resolved.is_relative_to(owner):
+        raise ValueError('Generated archive must belong to the selected native Loom cache')
+    return resolved
 
 
 def verify(path, native):
@@ -37,7 +49,5 @@ if __name__ == '__main__':
     parser.add_argument('--jar', type=Path, required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    owned = root / ('versions/mc' + args.native.replace('.', '_')) / '.gradle/loom-cache/minecraftMaven'
-    if not args.jar.resolve(strict=True).is_relative_to(owned.resolve()):
-        raise ValueError('Generated archive must belong to the selected native Loom cache')
-    print('Verified native content ' + args.native + ': ' + verify(args.jar, args.native))
+    selected = owned_archive(root, args.native, args.jar)
+    print('Verified native content ' + args.native + ': ' + verify(selected, args.native))

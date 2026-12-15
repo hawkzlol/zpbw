@@ -38,9 +38,21 @@ dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
 
 def shared = new File(productRoot, 'src/main').canonicalFile
 def nativeRoot = new File(productRoot, lane.sourceRoot).canonicalFile
+def common = lane.commonSourceRoot ? new File(productRoot, lane.commonSourceRoot).canonicalFile : null
+def sourceOwners = [(shared): 'shared', (nativeRoot): target]
+if (common != null) sourceOwners[common] = common.name
+def declaredReplacements = lane.replacements.toSet()
 def replaced = { details ->
     def path = details.file.canonicalFile.toPath()
-    path.startsWith(shared.toPath()) && new File(nativeRoot, shared.toPath().relativize(path).toString()).isFile()
+    path.startsWith(shared.toPath()) && declaredReplacements.contains(shared.toPath().relativize(path).toString().replace(File.separator, '/'))
+}
+// Direct lane builds enforce the same declarations as the collection tool.
+def sourceCheck = tasks.register('verifyNativeSources', Exec) {
+    workingDir productRoot
+    commandLine 'python', new File(productRoot, 'tools/verify_dual_native.py'), '--check-sources', target
+}
+tasks.matching { it.name in ['compileKotlin', 'compileJava', 'processResources', 'sourcesJar', 'effectiveSources'] }.configureEach {
+    dependsOn sourceCheck
 }
 lane.requiredNativeFiles.each { rel ->
     if (!new File(nativeRoot, rel).isFile()) throw new GradleException('Missing required native source: ' + rel)
@@ -58,7 +70,7 @@ sourceSets {
     }
 }
 kotlin.sourceSets.main.kotlin.setSrcDirs([new File(shared, 'kotlin'), new File(shared, 'java'),
-    new File(nativeRoot, 'kotlin'), new File(nativeRoot, 'java')])
+    new File(nativeRoot, 'kotlin'), new File(nativeRoot, 'java')] + (common ? [new File(common, 'kotlin')] : []))
 kotlin.sourceSets.main.kotlin.exclude replaced
 kotlin.sourceSets.test.kotlin.setSrcDirs([new File(productRoot, 'src/test/kotlin'), new File(productRoot, 'src/test/java'),
     new File(productRoot, lane.testRoot + '/kotlin'), new File(productRoot, lane.testRoot + '/java')])
@@ -97,10 +109,11 @@ tasks.register('effectiveSources') {
         def selections = [:]
         sourceSets.main.allSource.files.findAll { it.isFile() }.sort { it.path }.each { input ->
             def canonical = input.canonicalFile
-            def owner = canonical.toPath().startsWith(nativeRoot.toPath()) ? nativeRoot : shared
+            def owner = sourceOwners.keySet().find { canonical.toPath().startsWith(it.toPath()) }
+            if (owner == null) throw new GradleException('Unowned production source: ' + canonical)
             def logical = owner.toPath().relativize(canonical.toPath()).toString().replace('\\', '/')
             if (selections.containsKey(logical)) throw new GradleException('Duplicate source/resource: ' + logical)
-            selections[logical] = [path: canonical.path, sha256: sha(canonical), owner: owner == shared ? 'shared' : target]
+            selections[logical] = [path: canonical.path, sha256: sha(canonical), owner: sourceOwners[owner]]
         }
         def classpaths = [:]
         ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].each { name ->
@@ -108,9 +121,11 @@ tasks.register('effectiveSources') {
                 [path: it.canonicalPath, sha256: sha(it)]
             }
         }
-        def forbidden = new File(productRoot, target == '26.2' ? 'versions/mc26_3/build' : 'versions/mc26_2/build').canonicalPath
+        def versionsRoot = new File(productRoot, 'versions').canonicalFile.toPath()
         classpaths.values().flatten().each { item ->
-            if (item.path.startsWith(forbidden)) throw new GradleException('Opposite-lane output in native classpath')
+            def file = new File(item.path).toPath()
+            if (file.startsWith(versionsRoot) && !file.startsWith(projectDir.canonicalFile.toPath()))
+                throw new GradleException('Foreign lane in native classpath: ' + file)
         }
         def nativeOwners = [:]
         ['net/minecraft/client/Minecraft.class', 'net/minecraft/client/player/LocalPlayer.class',

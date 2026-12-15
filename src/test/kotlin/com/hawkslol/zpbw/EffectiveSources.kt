@@ -7,7 +7,7 @@ import java.security.MessageDigest
 
 /** Source contracts inspect exactly the file selected by this native compilation. */
 object EffectiveSources {
-    val nativeTarget: String = System.getProperty("zpbw.nativeTarget") ?: error("Missing native test identity")
+    internal val productContract = NativeTestTarget.configured().requireProductContract()
     private val root = Path.of(System.getProperty("zpbw.productRoot") ?: error("Missing product root"))
     private val selections by lazy {
         JsonParser.parseString(Files.readString(Path.of(System.getProperty("zpbw.effectiveSources")

@@ -40,7 +40,8 @@ data class ZpbwSettings(val enabled: Boolean = false, val noSneakDelay: Boolean 
                         val disableChatLogs: Boolean = false, val disableInRestrictedLocations: Boolean = true,
                         val etherwarpOverlay: EtherwarpOptions = EtherwarpOptions(),
                         val smoothLandings: Boolean = false, val outboundPrediction: Boolean = true,
-                        val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK) {
+                        val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK,
+                        val cameraInterpolation: Boolean = false) {
     init { require(timeoutTicks in 2..20); require(chainMax in 1..5) }
 }
 
@@ -114,7 +115,8 @@ class ZpbwSettingsStore(private val directory: Path,
             reducedChatLogs = option("reducedChatLogs"), disableChatLogs = option("disableChatLogs"),
             disableInRestrictedLocations = option("disableInRestrictedLocations", true),
             etherwarpOverlay = readOverlay(root), smoothLandings = option("smoothLandings"),
-            outboundPrediction = option("outboundPrediction", true), movingChains = MovingChainMode.fromSaved(movingKey))
+            outboundPrediction = option("outboundPrediction", true), movingChains = MovingChainMode.fromSaved(movingKey),
+            cameraInterpolation = option("cameraInterpolation"))
         if (hasConfig && (!root.has("firstInstall") || root.get("timeoutTicks")?.asInt != ticks ||
                 root.get("chainMax")?.toString() != chainMax.toString() ||
                 (root.has("movingChains") && movingKey != settings.movingChains.key) || retiredOptions.any(root::has))) {
@@ -170,6 +172,7 @@ class ZpbwSettingsStore(private val directory: Path,
         root.addProperty("disableChatLogs", settings.disableChatLogs)
         root.addProperty("disableInRestrictedLocations", settings.disableInRestrictedLocations)
         root.addProperty("smoothLandings", settings.smoothLandings)
+        root.addProperty("cameraInterpolation", settings.cameraInterpolation)
         root.addProperty("outboundPrediction", settings.outboundPrediction)
         root.addProperty("movingChains", settings.movingChains.key)
         writeOverlay(root, settings.etherwarpOverlay)

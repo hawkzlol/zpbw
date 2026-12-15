@@ -1,10 +1,11 @@
-"""Independently clean/test/build both native targets; collect a fresh verified pair.
+"""Build the maintained stable lane; legacy archive validators retain historical identities.
 
 No runtime launch, install or publication. A built pair is BUILT_UNQUALIFIED.
 """
 from pathlib import Path
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -18,7 +19,8 @@ from datetime import datetime, timezone
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS = ('26.2', '26.3')
+TARGETS = ('26.2', '26.3')  # Historical archive identities, including synthetic validator fixtures.
+ACTIVE_TARGETS = ('26.3',)
 PRIVATE_PREFIXES = ('dev/zpew/', 'dev/zpbw/control/', 'dev/zpbw/traffic/', 'com/hawkslol/blackwell/', 'org/lwjgl/', 'net/minecraft/')
 CONFIGURATIONS = ('compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath')
 NATIVE_CLASSES = ('net/minecraft/client/Minecraft.class', 'net/minecraft/client/player/LocalPlayer.class',
@@ -81,7 +83,7 @@ def properties(path):
 
 
 def check_pins(root, definitions, initialize_locks=False):
-    if any(definitions.get(key) != value for key, value in PINS.items()) or set(definitions.get('targets', {})) != set(TARGETS):
+    if any(definitions.get(key) != value for key, value in PINS.items()) or not definitions.get('targets') or not set(definitions['targets']) <= set(TARGETS):
         raise ValueError('Wrong Java/Kotlin/Loom/Gradle/FLK native build pins')
     wrapper = properties(root / 'gradle/wrapper/gradle-wrapper.properties')
     if wrapper.get('distributionUrl') != 'https://services.gradle.org/distributions/gradle-9.6.0-bin.zip' or \
@@ -94,7 +96,7 @@ def check_pins(root, definitions, initialize_locks=False):
         raise ValueError('Wrong Java25 compiler/toolchain pin')
     settings = [root / 'settings.gradle']
     verification = {}
-    for target in TARGETS:
+    for target in definitions['targets']:
         lane = lane_root(root, definitions, target); item = definitions['targets'][target]
         if item.get('loader') != ('0.19.3' if target == '26.2' else '0.19.5') or \
                 item.get('fabricApi') != ('0.155.2+26.2' if target == '26.2' else '0.165.0+26.3'):
@@ -139,11 +141,25 @@ def source_routes(root, definitions, target):
         relative_name(name)
     shared, native = root / 'src/main', root / lane['sourceRoot']
     required, replacements = set(lane['requiredNativeFiles']), set(lane['replacements'])
+    if len(required) != len(lane['requiredNativeFiles']) or len(replacements) != len(lane['replacements']):
+        raise ValueError('Duplicate native source declaration')
     found = {p.relative_to(native).as_posix(): p for p in native.rglob('*') if p.is_file()}
     if not required <= found.keys():
         raise ValueError('Missing required native source: ' + str(sorted(required - found.keys())))
     selected, fqcn = {}, {}
-    for base, owner in ((shared, 'shared'), (native, target)):
+    layers = [(shared, 'shared')]
+    if 'commonSourceRoot' in lane or 'commonFiles' in lane:
+        if target != '26.3' or lane.get('commonSourceRoot') != 'src/common26_3_26_4':
+            raise ValueError('Wrong common source owner')
+        common = root / lane['commonSourceRoot']
+        declared = lane.get('commonFiles', [])
+        common_files = {p.relative_to(common).as_posix() for p in common.rglob('*') if p.is_file()}
+        if (not declared or len(declared) != len(set(declared)) or set(declared) != common_files
+                or any(not relative_name(p).startswith('kotlin/') or not p.endswith('.kt') for p in declared)):
+            raise ValueError('Common source inventory differs from declared Kotlin files')
+        layers.append((common, common.name))
+    layers.append((native, target))
+    for base, owner in layers:
         for path in sorted(base.rglob('*')):
             if not path.is_file():
                 continue
@@ -186,7 +202,73 @@ def fingerprint(root):
     return hashlib.sha256(canonical(files)).hexdigest(), files
 
 
+def compiled_native_target(data):
+    """Read NativeIdentity.TARGET's ConstantValue without loading any mod classes."""
+    stream = io.BytesIO(data)
+
+    def take(length):
+        value = stream.read(length)
+        if len(value) != length:
+            raise ValueError('Truncated native identity class')
+        return value
+
+    def u2():
+        return int.from_bytes(take(2), 'big')
+
+    if take(8) != bytes.fromhex('cafebabe00000045'):
+        raise ValueError('Wrong native identity class version')
+    pool = [None] * u2()
+    index = 1
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2,
+             17: 4, 18: 4, 19: 2, 20: 2}
+    while index < len(pool):
+        tag = take(1)[0]
+        if tag == 1:
+            pool[index] = (tag, take(u2()))
+        elif tag in (7, 8):
+            pool[index] = (tag, u2())
+        elif tag in sizes:
+            take(sizes[tag])
+        else:
+            raise ValueError('Unknown native identity constant pool tag')
+        index += 2 if tag in (5, 6) else 1
+
+    def constant(index, tag):
+        if not 0 < index < len(pool) or pool[index] is None or pool[index][0] != tag:
+            raise ValueError('Invalid native identity constant reference')
+        return pool[index][1]
+
+    take(2)  # class modifiers
+    if constant(constant(u2(), 7), 1) != b'com/hawkslol/zpbw/nativebridge/NativeIdentity':
+        raise ValueError('Wrong native identity class name')
+    take(2)  # superclass
+    take(2 * u2())  # interfaces
+    targets = []
+    for _ in range(u2()):
+        flags, name, descriptor = u2(), constant(u2(), 1), constant(u2(), 1)
+        is_target = name == b'TARGET'
+        if is_target and (flags & 0x0019 != 0x0019 or descriptor != b'Ljava/lang/String;'):
+            raise ValueError('Native identity TARGET must be a public static final String')
+        values = []
+        for _ in range(u2()):
+            attribute = constant(u2(), 1)
+            payload = take(int.from_bytes(take(4), 'big'))
+            if is_target and attribute == b'ConstantValue':
+                if len(payload) != 2:
+                    raise ValueError('Malformed native identity ConstantValue')
+                values.append(constant(constant(int.from_bytes(payload, 'big'), 8), 1))
+        if is_target:
+            if len(values) != 1:
+                raise ValueError('Native identity TARGET must have one ConstantValue')
+            targets.extend(values)
+    if len(targets) != 1:
+        raise ValueError('Expected exactly one native identity TARGET')
+    return targets[0].decode('ascii')
+
+
 def inspect_jar(path, target, version):
+    if target not in TARGETS:
+        raise ValueError('Unknown native product target')
     expected = f'zpbw-mc{target}-{version}.jar'
     if path.name != expected or path.is_symlink() or not path.is_file():
         raise ValueError('Wrong native install artifact name or missing JAR')
@@ -225,8 +307,7 @@ def inspect_jar(path, target, version):
                 if len(header) != 8 or header[:4] != b'\xca\xfe\xba\xbe' or int.from_bytes(header[6:8], 'big') != 69:
                     raise ValueError('Non-Java25 class in native product: ' + name)
         identity = jar.read('com/hawkslol/zpbw/nativebridge/NativeIdentity.class')
-        other = '26.3' if target == '26.2' else '26.2'
-        if target.encode() not in identity or other.encode() in identity:
+        if compiled_native_target(identity) != target:
             raise ValueError('Compiled native identity mismatch')
         for api in ('com/hawkslol/zpbw/api/ExternalPredictionLease.class', 'dev/zpbw/candidate/api/ExternalPredictionLease.class'):
             if api not in names:
@@ -247,13 +328,13 @@ def check_effective(root, lane, target, routes, run=None):
         expected = routes[rel]
         if regular(item['path'], root) != regular(root / expected['path'], root) or item['sha256'] != expected['sha256'] or item.get('owner') != expected['owner']:
             raise ValueError('Actual compiler source owner/hash mismatch: ' + rel)
-    opposite = root / ('versions/mc26_3' if target == '26.2' else 'versions/mc26_2')
     if set(report.get('classpaths', {})) != set(CONFIGURATIONS) or set(report.get('modules', {})) != set(CONFIGURATIONS):
         raise ValueError('All four actual classpath/module inventories required')
     hashes, jars, classpaths = {}, {}, {}
     def artifact(item, field='path'):
         p = regular(item[field])
-        if p.is_relative_to(opposite) or not SHA256.fullmatch(str(item.get('sha256', ''))):
+        foreign = p.is_relative_to(root / 'versions') and not p.is_relative_to(lane)
+        if foreign or not SHA256.fullmatch(str(item.get('sha256', ''))):
             raise ValueError('Opposite native/stale classpath artifact')
         if p not in hashes:
             hashes[p] = digest(p)
@@ -442,9 +523,10 @@ def collect_pair(root, run, version, source_digest, lane_receipts):
     root = root.resolve()
     if not isinstance(run, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,95}', run):
         raise ValueError('Invalid/traversing build run identity')
-    if set(lane_receipts) != set(TARGETS):
-        raise ValueError('Both current successful lane receipts required')
     definitions = json.loads(regular(root / 'native-targets.json', root).read_text())
+    targets = tuple(definitions['targets'])
+    if set(lane_receipts) != set(targets):
+        raise ValueError('Both current successful lane receipts required')
     pins = check_pins(root, definitions)
     if definitions['productVersion'] != version or fingerprint(root)[0] != source_digest:
         raise ValueError('Stale/current source fingerprint or product version mismatch')
@@ -455,12 +537,12 @@ def collect_pair(root, run, version, source_digest, lane_receipts):
     if destination.exists() or staged.exists():
         raise ValueError('Immutable pair/stage identity already exists')
     identities = {target: validate_lane_receipt(root, definitions, run, target, version, source_digest, lane_receipts[target], pins)
-                  for target in TARGETS}
+                  for target in targets}
     staged.mkdir(parents=True)
     manifest = {'schemaVersion': 1, 'runId': run, 'productVersion': version, 'sourceDigest': source_digest,
                 'status': 'BUILT_UNQUALIFIED', 'createdUtc': datetime.now(timezone.utc).isoformat(), 'lanes': {}}
     try:
-        for target in TARGETS:
+        for target in targets:
             receipt = lane_receipts[target]
             source = Path(receipt['artifactPath'])
             identity = identities[target]
@@ -515,6 +597,8 @@ def java_environment():
 def main(args):
     root = ROOT
     definitions = json.loads((root / 'native-targets.json').read_text())
+    if tuple(definitions['targets']) != ACTIVE_TARGETS:
+        raise ValueError('Only Minecraft 26.3 is maintained by this stable verifier; use verify_supported_native.py for 26.4.')
     pins = check_pins(root, definitions, args.initialize_locks)
     before, inputs = fingerprint(root)
     run = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
@@ -523,7 +607,7 @@ def main(args):
     write_json(evidence / 'inputs.json', {'sourceDigest': before, 'files': inputs})
     env = java_environment()
     results, errors = {}, {}
-    for target in TARGETS:
+    for target in ACTIVE_TARGETS:
         try:
             lane_def = definitions['targets'][target]
             lane = lane_root(root, definitions, target)
@@ -579,5 +663,13 @@ def main(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--initialize-locks', action='store_true', help='Lock/checksum bootstrap only; review resolved metadata and rerun unchanged before collection')
-    raise SystemExit(main(parser.parse_args()))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--initialize-locks', action='store_true', help='Lock/checksum bootstrap only; review resolved metadata and rerun unchanged before collection')
+    mode.add_argument('--check-sources', choices=ACTIVE_TARGETS, help='Verify source ownership without building or collecting')
+    args = parser.parse_args()
+    if args.check_sources:
+        definitions = json.loads((ROOT / 'native-targets.json').read_text())
+        lane_root(ROOT, definitions, args.check_sources)
+        source_routes(ROOT, definitions, args.check_sources)
+    else:
+        raise SystemExit(main(args))

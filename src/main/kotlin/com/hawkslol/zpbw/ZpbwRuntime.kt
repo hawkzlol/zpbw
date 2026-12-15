@@ -15,6 +15,8 @@ import net.minecraft.world.phys.EntityHitResult
 import net.minecraft.world.item.ItemStack
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
+import com.mojang.blaze3d.platform.InputConstants
+import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.multiplayer.MultiPlayerGameMode
 import net.minecraft.client.gui.screens.inventory.InventoryScreen
@@ -31,6 +33,7 @@ import net.minecraft.world.entity.PositionMoveRotation
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.Relative
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.effect.MobEffects
@@ -59,6 +62,7 @@ object ZpbwRuntime {
     private var outboundPrediction = true
     private var movingChains = MovingChainMode.PREFER_NO_LAGBACK
     private val dropGuard = ReplayDropGuard()
+    private var cancelledDropPlayer: LocalPlayer? = null
     private class ReplayProgress(val owner: Pending, val epoch: Long, val authority: Pose) {
         var motionRequests = 0
         var requests = 0
@@ -126,13 +130,48 @@ object ZpbwRuntime {
         val player: LocalPlayer, val level: ClientLevel, val slot: Int, val item: ItemStack,
         val offhand: ItemStack, val yaw: Float, val pitch: Float, val position: Vec3,
         val deadline: ServerTickTimeouts.Stamp, val ticks: Int, val action: Runnable, val waitForLanding: Boolean,
+        val afterSettlementSample: Boolean, val allowBlockToolWear: Boolean = false, val airBow: Boolean = false,
+        val stallBow: Boolean = false, val useKeyReleasedAtCapture: Boolean = false,
+        val inputOccurrence: Long? = null, val orderedBowSwap: Boolean = false,
         val captureId: Long =
             NativeDispatchScopes.actionId ?: NativeDispatchScopes.occurrenceId()) {
         val startedAt = deadline.pings
         val nativeStartedAt = deadline.nativeTicks
+        val quickTap = QueuedBowQuickTap(captureId, nativeStartedAt, useKeyReleasedAtCapture, inputOccurrence)
     }
     private val waitingInputs = ArrayDeque<WaitingInput>()
+    private data class WheelSelection(val earlier: WaitingInput, val target: Int)
+    private var wheelSelection: WheelSelection? = null
     private var dispatchingInput: WaitingInput? = null
+    private val airBowCadence = RecoveryUseCadence()
+    private var airBowOwner: AirBowInputOwner<LocalPlayer, ClientLevel, Connection>? = null
+    // Uninvoked native intents stay in the existing bounded FIFO, never in old motion.
+    private var retainedBowOwner: Pending? = null
+    private var retainedBowInputOwner: AirBowInputOwner<LocalPlayer, ClientLevel, Connection>? = null
+    private val retainedBowItemContext = RetainedBowItemContext()
+    private var capturingOrderedBowSwap = false
+    private var retainedBowReleaseOwner: Pending? = null
+    private var retainedBowReleaseContext: AirBowInputOwner<LocalPlayer, ClientLevel, Connection>? = null
+    private val retainedBowCadence = RecoveryUseCadence()
+    // Occurrence provenance only: these are original input-method entries, never synthetic ticks.
+    private var nativeInputOccurrence: Long? = null
+    private var completedInputOccurrence: Long? = null
+    private var inputHeadCapture: Long? = null
+    private var inputHeadUseDown = true
+    private var inputUseQueryDown: Boolean? = null
+    private var inputUseQueryCount = 0
+    private val physicalUsePass = OriginalUsePassSample()
+    private var retainedInputTail = false
+    private var capturingQueuedUseCredit = false
+    private val retainedBowUseGate = RetainedBowUseGate<LocalPlayer>()
+    // Non-owning identity alias; the successor action remains only in the bounded existing FIFO.
+    private var recordedClosedHoldSuccessor: WaitingInput? = null
+    private val retainedBowMetadataFence = RetainedBowMetadataFence<Pending>()
+    private var retainedBowMetadataDeadline: ServerTickTimeouts.Stamp? = null
+    private var retainedBowMetadataTicks = 20
+    private data class BowMetadataHandling(val owner: Pending, val packet: ClientboundSetEntityDataPacket,
+        val using: Boolean, val wasUsing: Boolean)
+    private var retainedBowMetadataHandling: BowMetadataHandling? = null
     private var inputDispatchCancelled = false
     private var inputDispatchedThisTick = false
     private var queuedTickAim: Pair<Float, Float>? = null
@@ -155,7 +194,9 @@ object ZpbwRuntime {
         val predictionContext: String, val repairStamp: ExperimentalStallGuard.Stamp? = null,
         val outboundExperiment: Boolean = false, var outboundComparison: OutboundPredictionComparison? = null,
         val movingChainsMode: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK,
-        var eyeSample: EyeHeightStudy.Sample? = null)
+        var eyeSample: EyeHeightStudy.Sample? = null) {
+        var flatStep: FlatStepHistory? = null
+    }
     private data class MismatchFollowup(val generation: Long, val initialId: Int, val target: Vec3,
                                        val started: Long, var count: Int = 0)
     private data class Observation(val stream: Connection, val target: Vec3,
@@ -195,6 +236,7 @@ object ZpbwRuntime {
             disableInRestrictedLocations = settings.disableInRestrictedLocations
             overlayOptions = settings.etherwarpOverlay
             SmoothLandings.configure(settings.smoothLandings)
+            SmoothLandings.configureInterpolation(settings.cameraInterpolation)
             outboundPrediction = settings.outboundPrediction
             movingChains = settings.movingChains
             NoSneakDelay.configure(settings.noSneakDelay)
@@ -238,7 +280,7 @@ object ZpbwRuntime {
 
     internal fun resetBlinkwarpToOptimizedDefaults(): Boolean {
         check(mc.isSameThread)
-        val preset = settingsSnapshot().copy(enabled = true, chainMax = 3, timeoutTicks = 8, smoothLandings = false,
+        val preset = settingsSnapshot().copy(enabled = true, chainMax = 3, timeoutTicks = 8, smoothLandings = false, cameraInterpolation = false,
             movingChains = MovingChainMode.PREFER_NO_LAGBACK)
         try {
             settingsStore.saveStrict(preset)
@@ -256,6 +298,7 @@ object ZpbwRuntime {
         timeoutTicks = preset.timeoutTicks
         movingChains = preset.movingChains
         SmoothLandings.configure(preset.smoothLandings)
+        SmoothLandings.configureInterpolation(preset.cameraInterpolation)
         event("BLINKWARP_DEFAULTS_APPLIED enabled=${preset.enabled} chainmax=${preset.chainMax} timeoutTicks=$timeoutTicks smoothLandings=${preset.smoothLandings} movingChains=${preset.movingChains.key}")
         return true
     }
@@ -270,6 +313,19 @@ object ZpbwRuntime {
             return false
         }
         SmoothLandings.configure(enabled)
+        return true
+    }
+
+    internal fun configureCameraInterpolation(enabled: Boolean): Boolean {
+        check(mc.isSameThread)
+        try {
+            settingsStore.saveStrict(settingsSnapshot().copy(cameraInterpolation = enabled))
+        } catch (failure: Exception) {
+            configErrors++
+            event("CAMERA_INTERPOLATION_SAVE_FAILED type=${failure.javaClass.simpleName}")
+            return false
+        }
+        SmoothLandings.configureInterpolation(enabled)
         return true
     }
 
@@ -433,7 +489,8 @@ object ZpbwRuntime {
         refreshExternalSession()
         if (mc.connection?.hasClientLoaded() != true) return false
         val acquired = externalOwnership.tryAcquire(owner, true, PredictionOwnership.DrainState(
-            pending = chain.count, retained = chain.size, actions = chain.hasActions || queuedUse || waitingInputs.isNotEmpty() || dispatchingInput != null,
+            pending = chain.count, retained = chain.size, actions = chain.hasActions || queuedUse || waitingInputs.isNotEmpty() || dispatchingInput != null ||
+                retainedBowOwner != null || retainedBowUseGate.drawing,
             handling = handling != null || nativeRotation != null, replaying = bypass || replayingUseClick || replayUseInput != null,
             sourcePhysics = sourceCollision != null || physicsBefore != null || recoveryPhysics != null || recoveryResumePending || movementInputs.hasRebase ||
                 inputDispatchedThisTick || queuedTickAim != null || visibleLook != null,
@@ -655,15 +712,33 @@ object ZpbwRuntime {
     @JvmStatic fun cancelUnsafeHotbarDrop(player: LocalPlayer, wholeStack: Boolean): Boolean {
         if (!mc.isSameThread || player !== mc.player || externalPredictionActive()) return false
         if (!dropGuard.inProtectedCallback) {
+            if (retainedBowOwner != null) cancelWaitingInputs("recovery_bow_drop_boundary")
             if (bypass || handling != null || chain.nativeFallback) return false
             val tail = chain.tail ?: return false
             if (!identity(tail.value)) return false
             // Before the first source cut vanilla still owns the live action, including its original drop.
             if (!tail.cut && !tail.value.dependent && recoveryBarrier == null) return false
         }
+        if (mc.options.keyDrop.isDown) cancelledDropPlayer = player
         event("INPUT_CANCELLED kind=hotbar_drop wholeStack=$wholeStack slot=${player.inventory.selectedSlot} reason=drop_requires_fresh_input")
         notice(ZpbwMessages.plain("Item drop cancelled. Press Drop again after Blinkwarp settles."))
         return true
+    }
+
+    /** Only a new press can rearm a keyboard drop that was cancelled during this hold. */
+    @JvmStatic fun afterKeyboardClick(action: Int, key: KeyEvent) {
+        val owner = cancelledDropPlayer ?: return
+        if (mc.player !== owner) {
+            cancelledDropPlayer = null
+            return
+        }
+        val drop = mc.options.keyDrop
+        if (!drop.matches(key)) return
+        when (action) {
+            InputConstants.PRESS -> cancelledDropPlayer = null
+            // Native click just credited every matching binding. Remove only Drop's new credit.
+            InputConstants.REPEAT -> drop.consumeClick()
+        }
     }
 
     @JvmStatic fun capture(connection: Connection, packet: Packet<*>): Boolean {
@@ -672,10 +747,34 @@ object ZpbwRuntime {
         if (NativeRotationResponseScope.isCurrentResponse(connection, packet)) return false
         if (bypass || handling != null || connection !== connected) return false
         if (!mc.isSameThread) {
-            if (packet is ServerboundPongPacket || packet is ServerboundKeepAlivePacket) return false
+            if (NativeThreadControlPolicy.allows(packet)) return false
             val owner = epoch
             mc.execute { if (epoch == owner && connected === connection && chain.count > 0) recover("off_thread_gameplay") }
             return false // Never swallow off-thread packets or take heartbeat ownership.
+        }
+        if (retainedBowOwner != null && dispatchingInput == null) {
+            val drawRelease = packet is ServerboundPlayerActionPacket &&
+                packet.action == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM &&
+                (retainedBowUseGate.drawing && mc.player?.let(retainedBowUseGate::canRelease) == true ||
+                    originalBowMetadataRelease(packet))
+            if (mc.gui.screen() != null || mc.gui.overlay() != null)
+                cancelWaitingInputs("recovery_bow_screen_boundary")
+            else if (packet is ServerboundSetCarriedItemPacket && packet.slot != retainedBowInputOwner?.slot)
+                cancelWaitingInputs("recovery_bow_selection_boundary")
+            else if (!drawRelease && (FastActionPolicy.worldAction(packet) || NativePacketSemantics.swing(packet)))
+                cancelWaitingInputs("recovery_bow_untracked_action")
+        }
+        // Vanilla's hand swap can reach the server before its inventory update returns.
+        // The old stone may still pass the local stack check while the server already holds pearls.
+        if (packet is ServerboundPlayerActionPacket && packet.action == ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND) {
+            val pending = waitingInputs.iterator()
+            while (pending.hasNext()) {
+                val input = pending.next()
+                if (input.name == "offhand_use" && input.stream === connection) {
+                    pending.remove()
+                    event("INPUT_CAPTURE_CANCELLED kind=offhand_use reason=hand_swap capture=${input.captureId}")
+                }
+            }
         }
         val tail = chain.tail ?: return false
         if (!identity(tail.value)) {
@@ -709,14 +808,8 @@ object ZpbwRuntime {
             return false // Exactly this original source TickEnd passes once before local prediction.
         }
         val fastAction = tail.cut && FastActionPolicy.retains(packet)
-        val nativeSelection = fastAction && packet is ServerboundSetCarriedItemPacket &&
-            packet.slot == tail.value.player.inventory.selectedSlot && carriedSlots.takeSelection(packet)
-        // Movement does not depend on the held item. An older click or inventory operation may.
-        if (nativeSelection && !chain.hasActions && waitingInputs.isEmpty() && dispatchingInput == null &&
-            !queuedUse && !recoveryResumePending) {
-            event("NATIVE_SLOT_SELECTION generation=${tail.generation} slot=${tail.value.player.inventory.selectedSlot}")
-            return false
-        }
+        // Slot synchronization stays in its original tick position beside held movement.
+        // The local selected slot already changed through vanilla's input handler.
         if (fastAction || packet is ServerboundMovePlayerPacket || packet is ServerboundClientTickEndPacket ||
             packet is ServerboundPlayerInputPacket || packet is ServerboundPlayerCommandPacket || NativePacketSemantics.swing(packet)) {
             try {
@@ -782,6 +875,12 @@ object ZpbwRuntime {
     }
     @JvmStatic fun afterSend(connection: Connection, packet: Packet<*>) {
         if (!mc.isSameThread || connection !== connected) return
+        if (packet is ServerboundPlayerActionPacket && packet.action == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM)
+            retainedBowOwner?.let { retainedBowMetadataFence.originalReleaseSent(it, nativeInputOccurrence, packet) }
+        if (packet is ServerboundUseItemPacket) {
+            if (retainedBowMetadataFence.pending) cancelWaitingInputs("recovery_bow_item_state_new_use")
+            retainedBowMetadataFence.newUse()
+        }
         val rotationResponse = NativeRotationResponseScope.isCurrentResponse(connection, packet)
         if (!bypass && handling == null && !rotationResponse && packet is ServerboundMovePlayerPacket)
             settlementSample.sent(kind(packet))
@@ -810,6 +909,13 @@ object ZpbwRuntime {
         if (packet is ServerboundMovePlayerPacket && packet.hasPosition())
             transmittedPosition.position(packet.getX(0.0), packet.getY(0.0), packet.getZ(0.0), regular = handling == null)
         if (packet is ServerboundClientTickEndPacket) {
+            if (!bypass && handling == null) warpTimeouts.stamp(connection)?.nativeTicks?.let { tick ->
+                mc.player?.let { retainedBowUseGate.tickEndSent(it, tick) }
+                if (validateBowMetadataFence() && retainedBowMetadataFence.naturalTickEndSent()) {
+                    retainedBowMetadataDeadline = null
+                    event("RECOVERY_BOW_ITEM_STATE_FRESH_BOUNDARY")
+                }
+            }
             if (!bypass && handling == null) settlementSample.end(connection, mc.level, mc.player)?.let {
                 event("SETTLEMENT_SAMPLE_READY generation=$it nativeTick=${mc.level?.gameTime}")
             }
@@ -895,6 +1001,8 @@ object ZpbwRuntime {
         chain.cut(tail.generation)
         event("SOURCE_TICK_END_REQUESTED generation=${p.generation} source=${xyz(p.sourcePose.move.position())} yaw=${p.sourcePose.move.yRot()} pitch=${p.sourcePose.move.xRot()} target=${xyz(p.target)}")
         p.player.setPos(p.target); p.player.deltaMovement = Vec3.ZERO; p.player.setOldPosAndRot()
+        if (!p.dependent && chain.count == 1 && !chain.hasConfirmedPrefix && recoveryBarrier == null)
+            p.flatStep = FlatStepHistory(p.target.y - LANDING_HEIGHT_OFFSET, p.target, p.player.tickCount)
         SmoothLandings.begin(p.player, LANDING_HEIGHT_OFFSET)
         prepareReplayLook(p.player)
         if (p.dependent) {
@@ -982,6 +1090,7 @@ object ZpbwRuntime {
     @JvmStatic fun beforeNativeRotation(connection: Connection, packet: ClientboundPlayerRotationPacket) {
         if (!mc.isSameThread || externalPredictionActive()) return
         attach(connection)
+        if (retainedBowMetadataFence.tracked) invalidateBowMetadataFence("recovery_bow_item_state_rotation_authority")
         check(nativeRotation == null)
         nativeRotation = connection to packet
         event("NATIVE_ROTATION_BEGIN pending=${chain.count}")
@@ -1002,6 +1111,7 @@ object ZpbwRuntime {
     }
     @JvmStatic fun beforeGenuine(connection: Connection, packet: ClientboundPlayerPositionPacket): Boolean {
         attach(connection)
+        if (retainedBowMetadataFence.tracked) invalidateBowMetadataFence("recovery_bow_item_state_position_authority")
         repairStalledPrediction() // Includes a just-returned Ping/teleport batch before settlement.
         drainTimeouts() // Enforce the Netty deadline even if the packet queue runs before tasks.
         val duplicate = teleportIds.record(packet.id())
@@ -1024,6 +1134,7 @@ object ZpbwRuntime {
                     event("REPAIR_GENUINE_MATCH generation=${pending.generation} id=${packet.id()} pending=${chain.count}")
                 } else {
                     handling = Handling(connection, packet, null, null, false)
+                    if (retainedBowOwner != null) cancelWaitingInputs("unrelated_recovery_authority")
                     event("REPAIR_UNRELATED_AUTHORITY id=${packet.id()} pending=${chain.count}")
                 }
                 return false // Every original handler/reply runs; unmatched authority claims no issued ticket.
@@ -1210,6 +1321,8 @@ object ZpbwRuntime {
                             chain.clear(); warpTimeouts.clear(); epoch++
                             recoveryBarrier = null; recoveryPhysics = null; repairRecovery = false
                             recoveryResume.reset()
+                            if (retainedBowOwner === p)
+                                event("RECOVERY_BOW_AUTHORITY_COMPLETE generation=${p.generation} id=${packet.id()} queued=${waitingInputs.size}")
                             event("REPAIR_GENUINE_DRAIN_COMPLETE id=${packet.id()}")
                         } else finishRecoveryBarrier("genuine_drain_complete", restore = false, completed = held)
                     }
@@ -1342,39 +1455,65 @@ object ZpbwRuntime {
         connected?.let { connection -> warpTimeouts.completedClientTick(connection).forEach { expire(connection, it) } }
         drainTimeouts()
         expireWaitingInputs()
+        validateBowMetadataFence()
         recoveryFence.nativeTick(connected)
         // Minecraft does not call handleKeybinds while a screen/overlay is open.
         // Retire stale world clicks here, so closing the UI cannot revive an old action.
-        if (waitingInputs.isNotEmpty() && (mc.gui.screen() != null || mc.gui.overlay() != null)) {
+        if ((waitingInputs.isNotEmpty() || retainedBowOwner != null || retainedBowUseGate.drawing) &&
+            (mc.gui.screen() != null || mc.gui.overlay() != null)) {
             cancelWaitingInputs("input_context_changed")
             notice(ZpbwMessages.queuedCancellation("A screen was opened.", "input_context_changed"))
         }
     }
     @JvmStatic fun takeQueuedUse(): Boolean = queuedUse.also { queuedUse = false }
 
-    private fun queueInput(name: String, warp: Boolean, action: Runnable): Boolean {
-        if (chain.nativeFallback) return false
+    private fun queueInput(name: String, warp: Boolean, action: Runnable): Boolean =
+        queueInput(name, warp, false, action)
+
+    private fun queueInput(name: String, warp: Boolean, allowBlockToolWear: Boolean, action: Runnable): Boolean =
+        queueInput(name, warp, allowBlockToolWear, false, action)
+
+    private fun queueInput(name: String, warp: Boolean, allowBlockToolWear: Boolean, airBow: Boolean, action: Runnable): Boolean {
+        if (chain.nativeFallback && retainedBowOwner == null) return false
         val player = mc.player ?: return false
         val level = mc.level ?: return false
         val stream = mc.connection?.connection ?: return false
         val stamp = warpTimeouts.stamp(stream) ?: return false
+        val bowWear = !warp && nativeAirBowInput(player) &&
+            (name == "use_click" || (capturingOrderedBowSwap && name == "offhand_swap_input"))
+        if (retainedBowOwner != null && !retainedBowOwnerMatches(player, level, stream, bowWear)) {
+            cancelWaitingInputs("recovery_bow_owner_changed"); return false
+        }
         if (waitingInputs.size >= 32 || (warp && waitingInputs.count { it.warp } >= chain.maximum)) {
             notice(ZpbwMessages.waiting(chain.count, chain.maximum))
             event("INPUT_BACKPRESSURE kind=$name pending=${chain.count} queued=${waitingInputs.size}")
             return true
         }
+        val queuedBow = !warp && name == "use_click" && nativeAirBowInput(player)
         waitingInputs.addLast(WaitingInput(name, warp, stream, player, level, player.inventory.selectedSlot,
             player.mainHandItem.copy(), player.offhandItem.copy(), player.yRot, player.xRot, player.position(),
-            stamp, timeoutTicks, dropGuard.capture(action), waitForLanding = warp && waitForMovingLanding(player)))
+            stamp, timeoutTicks, dropGuard.capture(action), waitForLanding = warp && waitForMovingLanding(player),
+            afterSettlementSample = name == "warp_click" && outboundPrediction && chain.count == 0 &&
+                waitingInputs.isEmpty() && settlementSample.pending(stream, level, player),
+            allowBlockToolWear = allowBlockToolWear && !warp && name == "use_click",
+            airBow = airBow && !warp && name == "use_click",
+            stallBow = queuedBow, useKeyReleasedAtCapture = queuedBow && !mc.options.keyUse.isDown,
+            inputOccurrence = nativeInputOccurrence,
+            orderedBowSwap = capturingOrderedBowSwap && retainedBowOwner != null && !warp &&
+                name == "offhand_swap_input" && nativeAirBowInput(player)))
+        admitRetainedBowHistory(waitingInputs.last())
         if (waitingInputs.last().waitForLanding)
             event("MOVING_CHAIN_WAIT pending=${chain.count} capture=${waitingInputs.last().captureId}")
         event("INPUT_QUEUED kind=$name pending=${chain.count} queued=${waitingInputs.size} deadlineTicks=$timeoutTicks capture=${waitingInputs.last().captureId}")
         return true
     }
     private fun cancelWaitingInputs(reason: String) {
+        clearRetainedBowInputs()
+        resetAirBowCadence()
         if (waitingInputs.isNotEmpty()) event("INPUTS_CANCELLED reason=$reason count=${waitingInputs.size}")
         waitingInputs.forEach { event("INPUT_CAPTURE_CANCELLED kind=${it.name} reason=$reason capture=${it.captureId}") }
         waitingInputs.clear()
+        finishWheelSelection() // A cancelled click cannot replay when its screen closes.
     }
     private fun cancelInputDispatch(reason: String, miningContextCurrent: Boolean = false) {
         val input = dispatchingInput ?: return
@@ -1405,29 +1544,98 @@ object ZpbwRuntime {
             }
         }
     }
+    private fun clearNativeInputProvenance() {
+        waitingInputs.forEach { it.quickTap.invalidateObservation() }
+        if (retainedBowMetadataFence.tracked) invalidateBowMetadataFence("recovery_bow_item_state_input_gap")
+        retainedBowUseGate.inputGap()
+        recordedClosedHoldSuccessor = null
+        physicalUsePass.clear()
+        nativeInputOccurrence = null; completedInputOccurrence = null; inputHeadCapture = null
+        inputHeadUseDown = true; inputUseQueryDown = null; inputUseQueryCount = 0
+    }
+
+    @JvmStatic fun beginNativeInputPass() {
+        if (!mc.isSameThread) return
+        if (nativeInputOccurrence != null) {
+            clearNativeInputProvenance()
+            event("QUEUED_BOW_INPUT_HISTORY_GAP reason=unfinished_or_reentrant_original_input")
+        }
+        nativeInputOccurrence = NativeDispatchScopes.occurrenceId()
+        inputHeadCapture = waitingInputs.lastOrNull()?.takeIf(::queuedBowOwnsCurrentInput)?.captureId
+        inputHeadUseDown = mc.options.keyUse.isDown
+        physicalUsePass.begin(nativeInputOccurrence, inputHeadUseDown)
+        inputUseQueryDown = null; inputUseQueryCount = 0
+    }
+
+    /** Read the unchanged operand of the actual native fallback query. */
+    @JvmStatic fun observeQueuedBowUseQuery(key: net.minecraft.client.KeyMapping, down: Boolean) {
+        if (!mc.isSameThread || nativeInputOccurrence == null || key !== mc.options.keyUse) return
+        physicalUsePass.observe(nativeInputOccurrence, down)
+        val input = waitingInputs.lastOrNull() ?: return
+        if (input.captureId != inputHeadCapture || !queuedBowOwnsCurrentInput(input)) return
+        inputUseQueryCount++; inputUseQueryDown = down
+    }
+
     /** Before native keybind handling, never from the teleport replay/bypass stack. */
     @JvmStatic fun dispatchWaitingInput() {
         if (!mc.isSameThread || externalPredictionActive()) return
         attach(); repairStalledPrediction(); drainTimeouts(); expireWaitingInputs()
+        validateBowMetadataFence()
+        if (!retainedInputTail) {
+            validateRecordedClosedHold()
+            mc.player?.let { retainedBowUseGate.inputStarted(it, it.isUsingItem) }
+                ?: retainedBowUseGate.clear()
+            if (waitingInputs.isEmpty() && !retainedBowUseGate.drawing) clearRetainedBowInputs()
+            if (retainedBowOwner != null || chargedQueuedBow()) return
+        }
         if (recoveryBarrier != null || recoveryResumePending || recoveryFence.isSuspended(connected)) return
+        if (retainedBowMetadataFence.pending) return
         if (handling != null || bypass || dispatchingInput != null || inputDispatchedThisTick) return
         val next = waitingInputs.firstOrNull() ?: return
         if (next.warp && positionReportPending()) return
         if (next.warp && chain.count > 0 && (next.waitForLanding || waitForMovingLanding(next.player))) return
         if (!chain.canDispatch(next.warp)) return
         val player = next.player
-        val mobile = MiningInputPolicy.isMining(next.name) || next.name in setOf("warp_use", "warp_click", "use", "use_click", "offhand_use", "entity_attack_click", "entity_use_click")
+        val mobile = MiningInputPolicy.isMining(next.name) || next.name in setOf("warp_use", "warp_click", "use", "use_click", "offhand_use", "entity_attack_click", "entity_use_click", "offhand_swap_input")
         if (mc.player !== player || mc.level !== next.level || mc.connection?.connection !== next.stream ||
             !next.stream.isConnected || !player.isAlive || player.isPassenger || mc.gui.screen() != null ||
             player.isHandsBusy || mc.gameMode?.isSpectator != false ||
-            !ItemStack.isSameItemSameComponents(next.item, player.inventory.getItem(next.slot)) ||
+            (if (next.stallBow || next.orderedBowSwap) !retainedBowItemMatches(next.item, player.inventory.getItem(next.slot))
+            else !QueuedBlockToolContext.matches(next.allowBlockToolWear, next.item, player.inventory.getItem(next.slot))) ||
             !ItemStack.isSameItemSameComponents(next.offhand, player.offhandItem) ||
             (!mobile && player.position().distanceToSqr(next.position) > 1e-10) ||
             (next.warp && (player.isFallFlying || player.isInWater || player.isInLava ||
-                !(NoSneakDelay.sneakForPrediction() ?: player.isShiftKeyDown) || player.cooldowns.isOnCooldown(player.inventory.getItem(next.slot))))) {
+                !EtherwarpPredictor.qualifiesForBlockUse(player.inventory.getItem(next.slot),
+                NoSneakDelay.sneakForPrediction() ?: player.isShiftKeyDown) || player.cooldowns.isOnCooldown(player.inventory.getItem(next.slot))))) {
             cancelWaitingInputs("context_changed"); notice(ZpbwMessages.queuedCancellation("Player state or held item changed.", "context_changed")); return
         }
+        val nativeTick = warpTimeouts.stamp(next.stream)?.nativeTicks ?: return
+        // Requalify only scheduling: an earlier valid gesture still executes natively if
+        // ammunition or creative mode changed while it waited.
+        val airBow = next.airBow && instantAirBow(player, next.item, next.offhand)
+        val retained = retainedBowOwner != null
+        val retainedHistory = retained && next.quickTap.retainedHistoryMatches(retainedBowOwner)
+        if (next.quickTap.usesRetainedHistoryBound && !retainedHistory) {
+            cancelWaitingInputs("retained_bow_history_owner_changed"); return
+        }
+        if (next.stallBow && !airBow && player.isUsingItem) return
+        if (next.orderedBowSwap && !orderedBowSwapDispatchable(player)) return
+        if (retained && next.stallBow && !retainedBowCadence.ready(next.nativeStartedAt, nativeTick)) return
+        if (airBow && !retained) {
+            if (!airBowCadence.active || !airBowOwnerMatches(next)) {
+                airBowCadence.begin()
+                airBowOwner = AirBowInputOwner(next.player, next.level, next.stream, next.slot, next.item, next.offhand)
+            }
+            if (!airBowCadence.ready(next.nativeStartedAt, nativeTick)) return
+        } else resetAirBowCadence()
         waitingInputs.removeFirst()
+        val replayClosedHold = retained && !airBow && !next.airBow && next.stallBow &&
+            !next.useKeyReleasedAtCapture && next.quickTap.releaseAfterNativeTicks > 1 &&
+            next.quickTap.successorCaptureId != null &&
+            waitingInputs.firstOrNull()?.captureId == next.quickTap.successorCaptureId &&
+            retainedInputTail && physicalUsePass.matchesTail(nativeInputOccurrence, mc.options.keyUse.isDown) &&
+            (mc.options.keyUse as com.hawkslol.zpbw.mixin.ZpbwKeyMappingAccessor).`zpbw$getClickCount`() == 0 &&
+            recordedClosedHoldContext()
         val slot = player.inventory.selectedSlot
         val aim = player.yRot to player.xRot
         dispatchingInput = next
@@ -1440,6 +1648,27 @@ object ZpbwRuntime {
             event("ACTION_CAPTURE_RUN_BEGIN kind=${next.name} capture=${next.captureId}")
             try { next.action.run() }
             finally { event("ACTION_CAPTURE_RUN_END kind=${next.name} capture=${next.captureId}") }
+            if (retained && next.stallBow && !inputDispatchCancelled) {
+                retainedBowCadence.dispatched(next.nativeStartedAt, nativeTick)
+            } else if (airBow && !inputDispatchCancelled) airBowCadence.dispatched(next.nativeStartedAt, nativeTick)
+            else if (airBow) resetAirBowCadence()
+            if (!inputDispatchCancelled && next.stallBow && player.isUsingItem) {
+                recordedClosedHoldSuccessor = null
+                val stillOwnedHistory = retainedHistory && next.quickTap.retainedHistoryMatches(retainedBowOwner)
+                if (next.quickTap.usesRetainedHistoryBound && !stillOwnedHistory) {
+                    // The original native use already ran; do not transfer its old logical
+                    // interval into a replacement session. Keep only its genuine first-end fence.
+                    retainedBowUseGate.drawStarted(player)
+                    event("QUEUED_BOW_HISTORY_INTERRUPTED capture=${next.captureId}")
+                } else retainedBowUseGate.drawStarted(player, next.quickTap.releaseRecorded,
+                    next.quickTap.releaseAfterNativeTicks, stillOwnedHistory)
+                if (replayClosedHold && recordedClosedHoldContext() &&
+                    retainedBowUseGate.beginRecordedClosedHold(player, mc.options.keyUse.isDown)) {
+                    recordedClosedHoldSuccessor = waitingInputs.firstOrNull()
+                    event("QUEUED_BOW_CLOSED_HOLD capture=${next.captureId} sourcePasses=${next.quickTap.releaseAfterNativeTicks}")
+                }
+                event("QUEUED_BOW_NATIVE_DRAW capture=${next.captureId} nativeTick=$nativeTick")
+            }
             event("${if (inputDispatchCancelled) "INPUT_CANCELLED" else "INPUT_DISPATCHED"} kind=${next.name} waitedTicks=${warpTimeouts.sample(next.stream)?.minus(next.startedAt)} remaining=${waitingInputs.size} capture=${next.captureId}")
         } catch (_: RuntimeException) {
             cancelWaitingInputs("dispatch_failed")
@@ -1450,13 +1679,450 @@ object ZpbwRuntime {
             dispatchingInput = null
         }
     }
-    @JvmStatic fun finishInputDispatchTick() { inputDispatchedThisTick = false; queuedTickAim = null }
+    /** Scroll events apply between keybind passes. Keep the genuine wheel changes behind
+     * the older click only when its post-landing sample has already completed. */
+    @JvmStatic fun deferWheelSelection(inventory: Inventory, slot: Int): Boolean {
+        if (!mc.isSameThread) return false
+        val earlier = waitingInputs.singleOrNull() ?: return false
+        if (!earlier.afterSettlementSample || mode != Mode.REPLAY || chain.count != 0 || chain.size != 0 ||
+            !chain.canDispatch(true) || dispatchingInput != null || inputDispatchedThisTick || handling != null ||
+            bypass || recoveryBarrier != null || recoveryResumePending || recoveryFence.isSuspended(connected) ||
+            externalPredictionActive() || mc.gui.screen() != null || mc.gui.overlay() != null ||
+            mc.player !== earlier.player || mc.level !== earlier.level || mc.connection?.connection !== earlier.stream ||
+            inventory !== earlier.player.inventory || inventory.selectedSlot != earlier.slot || positionReportPending()) return false
+        val previous = wheelSelection?.takeIf { it.earlier === earlier }?.target ?: earlier.slot
+        val target = Math.floorMod(previous + slot - earlier.slot, Inventory.getSelectionSize())
+        wheelSelection = WheelSelection(earlier, target)
+        event("WHEEL_SELECTION_WAIT capture=${earlier.captureId} target=$target")
+        return true
+    }
+
+    @JvmStatic fun finishWheelSelection() {
+        val wheel = wheelSelection ?: return
+        // An OS scroll can arrive after handleKeybinds and before tick tail. Only
+        // dispatch or explicit cancellation retires the earlier click.
+        if (dispatchingInput != null || waitingInputs.any { it === wheel.earlier }) return
+        wheelSelection = null
+        val old = wheel.earlier
+        if (mc.player === old.player && mc.level === old.level && mc.connection?.connection === old.stream &&
+            old.player.isAlive && old.player.inventory.selectedSlot == old.slot) {
+            old.player.inventory.setSelectedSlot(wheel.target)
+            event("WHEEL_SELECTION_APPLIED capture=${old.captureId} target=${wheel.target}")
+        }
+    }
+
+    private fun nativeAirBowInput(player: LocalPlayer): Boolean =
+        mc.hitResult?.type == net.minecraft.world.phys.HitResult.Type.MISS &&
+            AirBowInput.recoverable(player.mainHandItem, player.offhandItem, player.hasInfiniteMaterials())
+
+    private fun clearRetainedBowInputs() {
+        retainedBowOwner = null; retainedBowInputOwner = null; retainedBowCadence.reset()
+        retainedBowItemContext.clear()
+        retainedBowReleaseOwner = null; retainedBowReleaseContext = null
+        retainedBowUseGate.clear()
+        recordedClosedHoldSuccessor = null
+        retainedBowMetadataFence.clear()
+        retainedBowMetadataDeadline = null
+        retainedBowMetadataHandling = null
+    }
+
+    private fun retainedBowItemMatches(expected: ItemStack, current: ItemStack): Boolean {
+        if (ItemStack.isSameItemSameComponents(expected, current)) return true
+        if (retainedBowOwner == null) return false
+        val owner = retainedBowInputOwner ?: return false
+        return retainedBowItemContext.matches(owner.item, expected, current)
+    }
+
+    private fun retainedBowOwnerMatches(player: LocalPlayer, level: ClientLevel, stream: Connection, allowWear: Boolean): Boolean {
+        val owner = retainedBowInputOwner ?: return false
+        return owner.player === player && owner.level === level && owner.stream === stream &&
+            owner.slot == player.inventory.selectedSlot &&
+            (if (allowWear) retainedBowItemMatches(owner.item, player.mainHandItem)
+            else ItemStack.isSameItemSameComponents(owner.item, player.mainHandItem)) &&
+            ItemStack.isSameItemSameComponents(owner.offhand, player.offhandItem)
+    }
+
+    private fun canRetainStalledBowInputs(): Boolean {
+        val entry = chain.head ?: return false
+        val p = entry.value
+        if (chain.count != 1 || !entry.cut || p.use == null || !identity(p) ||
+            !p.player.isAlive || p.player.isPassenger || mc.gui.screen() != null || mc.gui.overlay() != null ||
+            p.player.isHandsBusy || mc.gameMode?.isSpectator != false ||
+            waitingInputs.isEmpty() || waitingInputs.none { it.stallBow } ||
+            chain.retainedCount { it !is Held.Wire || FastActionPolicy.worldAction(it.packet) } != 0) return false
+        val first = waitingInputs.first { it.stallBow }
+        val owner = AirBowInputOwner(first.player, first.level, first.stream, first.slot, first.item, first.offhand)
+        return waitingInputs.all { input ->
+            owner.matches(input.player, input.level, input.stream, input.slot, input.item, input.offhand) &&
+            (input.stallBow || input.name == "offhand_swap_input") && input.stream === p.stream &&
+                input.player === p.player && input.level === p.level &&
+                ItemStack.isSameItemSameComponents(input.item, p.player.inventory.getItem(input.slot)) &&
+                ItemStack.isSameItemSameComponents(input.offhand, p.player.offhandItem) &&
+                kotlin.math.abs(input.position.x - p.target.x) <= 1e-5 &&
+                kotlin.math.abs(input.position.z - p.target.z) <= 1e-5 &&
+                kotlin.math.abs(input.position.y - p.target.y) <= .125
+        }
+    }
+
+    private fun chargedQueuedBow(): Boolean {
+        val next = waitingInputs.firstOrNull() ?: return false
+        return next.stallBow && !instantAirBow(next.player, next.item, next.offhand)
+    }
+
+    /** Source recording only; this does not admit a callback through recovery authority. */
+    private fun admitRetainedBowHistory(input: WaitingInput) {
+        val owner = retainedBowOwner ?: return
+        if (!identity(owner) || !input.stallBow || input.airBow || !queuedBowOwnsCurrentInput(input) ||
+            !AirBowInput.recoverable(input.item, input.offhand, input.player.hasInfiniteMaterials()) ||
+            input.item.count != 1 || !input.item.isDamageableItem || input.item.damageValue < 0 ||
+            input.item.damageValue >= input.item.maxDamage ||
+            !input.item.getOrDefault(net.minecraft.core.component.DataComponents.ENCHANTMENTS,
+                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY).isEmpty ||
+            instantAirBow(input.player, input.item, input.offhand)) return
+        // Natural recovery restores the physical source pose before genuine authority
+        // arrives. A later real air-bow press can be captured in that exact owned seed.
+        // Recording its source interval neither changes that pose nor admits dispatch.
+        val ownedRollback = recoveryBarrier?.takeIf {
+            chain.nativeFallback && handling == null && !bypass && it.owner === owner
+        }?.seed?.move?.position()
+        if (!RetainedBowHistoryOrigin.matches(input.position, owner.target, ownedRollback)) return
+        input.quickTap.admitRetainedHistory(owner)
+    }
+
+    private fun queuedBowOwnsCurrentInput(input: WaitingInput): Boolean =
+        input.stallBow && mc.player === input.player && mc.level === input.level &&
+            mc.connection?.connection === input.stream && input.stream.isConnected && input.player.isAlive &&
+            !input.player.isPassenger && mc.gui.screen() == null && mc.gui.overlay() == null &&
+            input.player.inventory.selectedSlot == input.slot &&
+            retainedBowItemMatches(input.item, input.player.mainHandItem) &&
+            ItemStack.isSameItemSameComponents(input.offhand, input.player.offhandItem)
+
+    /** Observe only a real key-up after the original method, while this intent is still uninvoked. */
+    private fun observeFollowingQueuedBowInput() {
+        if (!mc.isSameThread || bypass || dispatchingInput != null || externalPredictionActive()) return
+        val input = waitingInputs.lastOrNull() ?: return
+        val tick = warpTimeouts.stamp(input.stream)?.nativeTicks ?: run {
+            input.quickTap.invalidateObservation(); return
+        }
+        if (input.quickTap.inputCompleted(tick, completedInputOccurrence, nativeInputOccurrence,
+                input.captureId == inputHeadCapture,
+                queuedBowOwnsCurrentInput(input) && !waitingInputs.any { it.name == "offhand_swap_input" },
+                inputUseQueryCount, inputHeadUseDown, inputUseQueryDown, mc.options.keyUse.isDown))
+            event("QUEUED_BOW_QUICK_TAP_KEYUP capture=${input.captureId} nativeTick=$tick")
+    }
+
+    /** Original key handling has finished; charged uses cannot release in this same pass. */
+    @JvmStatic fun dispatchRetainedInputAfterKeybinds() {
+        try {
+            observeFollowingQueuedBowInput()
+            if (retainedBowOwner == null && !chargedQueuedBow()) { retainedBowUseGate.inputFinished(); return }
+            retainedInputTail = true
+            try { dispatchWaitingInput() }
+            finally { retainedInputTail = false; retainedBowUseGate.inputFinished() }
+        } finally {
+            retainedBowMetadataFence.inputFinished()
+            physicalUsePass.clear()
+            completedInputOccurrence = nativeInputOccurrence; nativeInputOccurrence = null
+            inputHeadCapture = null; inputUseQueryDown = null; inputUseQueryCount = 0
+        }
+    }
+
+    /** Observe the unchanged result of the real consumeClick, never synthesize a press. */
+    @JvmStatic fun retainedUseCredit(key: net.minecraft.client.KeyMapping, consumed: Boolean) {
+        val player = mc.player ?: return
+        retainedBowUseGate.observeNativeUseCredit(key === mc.options.keyUse, consumed)
+        val afterRelease = retainedBowUseGate.consumedUse(player, key === mc.options.keyUse, consumed)
+        val duringClosedHold = !afterRelease && retainedBowUseGate.replayingClosedHold &&
+            key === mc.options.keyUse && consumed && recordedClosedHoldContext() &&
+            retainedBowUseGate.consumedRecordedPress(player, key === mc.options.keyUse, consumed, mc.options.keyUse.isDown)
+        if (!afterRelease && !duringClosedHold) return
+        capturingQueuedUseCredit = true
+        try {
+            if (!deferEntityClick(false) && !deferUseClick()) {
+                cancelWaitingInputs("recovery_bow_credit_context_changed"); return
+            }
+            event("QUEUED_BOW_NATIVE_USE_CREDIT capture=${waitingInputs.lastOrNull()?.captureId}")
+        } finally { capturingQueuedUseCredit = false }
+    }
+
+    /** Deliberately narrow first duration cohort: stationary live ordinary charged bow context. */
+    private fun recordedClosedHoldContext(): Boolean {
+        val owner = retainedBowOwner ?: return false
+        val player = owner.player
+        if (retainedBowUseGate.replayingClosedHold) {
+            val successor = recordedClosedHoldSuccessor ?: return false
+            if (waitingInputs.firstOrNull() !== successor || !queuedBowOwnsCurrentInput(successor)) return false
+        }
+        if (!identity(owner) || chain.count != 0 || chain.nativeFallback || handling != null || bypass ||
+            recoveryBarrier != null || recoveryResumePending || recoveryFence.isSuspended(connected) ||
+            retainedBowMetadataFence.pending || externalPredictionActive() ||
+            !player.isAlive || player.isPassenger || player.isHandsBusy || player.isFallFlying ||
+            player.isInWater || player.isInLava || mc.gameMode?.isSpectator != false ||
+            mc.gui.screen() != null || mc.gui.overlay() != null ||
+            mc.hitResult?.type != net.minecraft.world.phys.HitResult.Type.MISS ||
+            !retainedBowOwnerMatches(player, owner.level, owner.stream, true) ||
+            !AirBowInput.recoverable(player.mainHandItem, player.offhandItem, player.hasInfiniteMaterials()) ||
+            instantAirBow(player, player.mainHandItem, player.offhandItem) ||
+            player.mainHandItem.count != 1 || !player.mainHandItem.isDamageableItem ||
+            !player.mainHandItem.getOrDefault(net.minecraft.core.component.DataComponents.ENCHANTMENTS,
+                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY).isEmpty ||
+            kotlin.math.abs(player.x - owner.target.x) > 1e-5 || kotlin.math.abs(player.z - owner.target.z) > 1e-5 ||
+            kotlin.math.abs(player.deltaMovement.x) > 1e-12 || kotlin.math.abs(player.deltaMovement.z) > 1e-12) return false
+        val input = player.input.keyPresses
+        return !input.forward() && !input.backward() && !input.left() && !input.right() && !input.jump() && !input.shift() && !input.sprint() &&
+            !mc.options.keyUp.isDown && !mc.options.keyDown.isDown && !mc.options.keyLeft.isDown &&
+            !mc.options.keyRight.isDown && !mc.options.keyJump.isDown && !mc.options.keyShift.isDown && !mc.options.keySprint.isDown
+    }
+
+    private fun validateRecordedClosedHold() {
+        if (!retainedBowUseGate.replayingClosedHold) { recordedClosedHoldSuccessor = null; return }
+        if (!recordedClosedHoldContext()) {
+            retainedBowUseGate.cancelRecordedClosedHold()
+            recordedClosedHoldSuccessor = null
+            event("QUEUED_BOW_CLOSED_HOLD_INTERRUPTED reason=live_context_changed")
+        }
+    }
+
+    /** Only the release-side query can replay a qualified closed gesture's recorded duration. */
+    @JvmStatic fun retainedDrawReleaseKeyDown(key: net.minecraft.client.KeyMapping, originalDown: Boolean): Boolean {
+        if (!mc.isSameThread || bypass || externalPredictionActive() || key !== mc.options.keyUse) return originalDown
+        val player = mc.player ?: return originalDown
+        validateRecordedClosedHold()
+        retainedBowOwner?.let { owner ->
+            if (validateBowMetadataFence()) retainedBowMetadataFence.releaseQuery(owner, nativeInputOccurrence, originalDown)
+        }
+        return retainedBowUseGate.releaseKeyDown(player, originalDown)
+    }
+
+    /** Native activation writes retire unrelated old draw/input ownership, including metadata stop/restart between inputs. */
+    @JvmStatic fun retainedBowActivationChanged(player: LocalPlayer, started: Boolean) {
+        if (!mc.isSameThread || mc.player !== player) return
+        if (retainedBowMetadataHandling == null) {
+            if (retainedBowMetadataFence.pending && (started || !retainedBowMetadataFence.releasing))
+                cancelWaitingInputs("recovery_bow_item_state_activation_changed")
+            else if (!retainedBowMetadataFence.pending) {
+                retainedBowMetadataFence.activationBoundary()
+                retainedBowMetadataDeadline = null
+            }
+        }
+        retainedBowUseGate.activationChanged(player, started)
+        if (!retainedBowUseGate.replayingClosedHold) recordedClosedHoldSuccessor = null
+    }
+
+    private fun bowMetadataContext(owner: Pending): Boolean =
+        retainedBowOwner === owner && identity(owner) && chain.count == 0 && !chain.nativeFallback &&
+            handling == null && !bypass && dispatchingInput == null && recoveryBarrier == null &&
+            !recoveryResumePending && !recoveryFence.isSuspended(connected) && !externalPredictionActive() &&
+            owner.player.isAlive && !owner.player.isPassenger && !owner.player.isHandsBusy &&
+            mc.gameMode?.isSpectator == false && mc.gui.screen() == null && mc.gui.overlay() == null &&
+            AirBowInput.recoverable(owner.player.mainHandItem, owner.player.offhandItem, owner.player.hasInfiniteMaterials()) &&
+            owner.player.mainHandItem.getOrDefault(net.minecraft.core.component.DataComponents.ENCHANTMENTS,
+                net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY).isEmpty &&
+            retainedBowOwnerMatches(owner.player, owner.level, owner.stream, true) && waitingInputs.isNotEmpty() &&
+            waitingInputs.all { input ->
+                (input.stallBow || input.orderedBowSwap) && input.player === owner.player &&
+                    input.level === owner.level && input.stream === owner.stream &&
+                    input.slot == owner.player.inventory.selectedSlot &&
+                    retainedBowItemMatches(input.item, owner.player.mainHandItem) &&
+                    ItemStack.isSameItemSameComponents(input.offhand, owner.player.offhandItem)
+            }
+
+    private fun invalidateBowMetadataFence(reason: String) {
+        if (retainedBowMetadataFence.pending) cancelWaitingInputs(reason)
+        else {
+            retainedBowMetadataFence.clear()
+            retainedBowMetadataDeadline = null
+            retainedBowMetadataHandling = null
+        }
+    }
+
+    private fun validateBowMetadataFence(): Boolean {
+        if (!retainedBowMetadataFence.tracked) return false
+        val owner = retainedBowOwner
+        val stamp = retainedBowMetadataDeadline
+        if (owner == null || stamp == null || !bowMetadataContext(owner) ||
+            warpTimeouts.deadlineReached(owner.stream, stamp, retainedBowMetadataTicks) != false) {
+            invalidateBowMetadataFence("recovery_bow_item_state_context_or_deadline")
+            return false
+        }
+        return true
+    }
+
+    /** Observe one explicit living-item flag in the actual native handler; never skip that handler. */
+    @JvmStatic fun beforeBowMetadata(stream: Connection, packet: ClientboundSetEntityDataPacket, flagsId: Int): Any? {
+        if (!mc.isSameThread || stream !== connected || !retainedBowMetadataFence.tracked) return null
+        val owner = retainedBowOwner ?: return null
+        if (packet.id() != owner.player.id || mc.level?.getEntity(packet.id()) !== owner.player) return null
+        val fields = packet.packedItems().filter { it.id() == flagsId }
+        if (fields.isEmpty()) return null
+        if (!validateBowMetadataFence()) return null
+        val flags = fields.singleOrNull()?.value() as? Byte
+        if (flags == null || retainedBowMetadataHandling != null || (flags.toInt() and 3) == 3) {
+            cancelWaitingInputs("recovery_bow_item_state_invalid_metadata")
+            return null
+        }
+        return BowMetadataHandling(owner, packet, (flags.toInt() and 1) != 0, owner.player.isUsingItem)
+            .also { retainedBowMetadataHandling = it }
+    }
+
+    @JvmStatic fun afterBowMetadata(token: Any?, completed: Boolean) {
+        val current = token as? BowMetadataHandling ?: return
+        if (!mc.isSameThread || retainedBowMetadataHandling !== current) return
+        retainedBowMetadataHandling = null
+        if (!completed || !validateBowMetadataFence() || current.owner.player.isUsingItem != current.using) {
+            cancelWaitingInputs("recovery_bow_item_state_metadata_failed")
+            return
+        }
+        val owner = current.owner
+        if (current.using) {
+            if (retainedBowMetadataFence.pending) {
+                // Same-state metadata cannot restart the finite deadline. A new activation cannot inherit it.
+                if (!current.wasUsing) cancelWaitingInputs("recovery_bow_item_state_replacement")
+            } else if (!current.wasUsing && !retainedBowUseGate.drawing && retainedBowMetadataFence.begin(owner)) {
+                event("RECOVERY_BOW_ITEM_STATE_WAIT generation=${owner.generation} queued=${waitingInputs.size}")
+            }
+        } else {
+            if (retainedBowMetadataFence.authoritativeStopCompleted(owner))
+                event("RECOVERY_BOW_ITEM_STATE_STOP generation=${owner.generation} queued=${waitingInputs.size}")
+            if (!retainedBowMetadataFence.tracked) retainedBowMetadataDeadline = null
+        }
+    }
+
+    private fun originalBowMetadataRelease(packet: Packet<*>): Boolean {
+        if (!retainedBowMetadataFence.pending || !validateBowMetadataFence()) return false
+        val owner = retainedBowOwner ?: return false
+        val accepted = retainedBowMetadataFence.originalReleasePacket(owner, nativeInputOccurrence, packet)
+        if (accepted) event("RECOVERY_BOW_ITEM_STATE_NATIVE_RELEASE occurrence=$nativeInputOccurrence")
+        return accepted
+    }
+
+    /** Only a real original F at the head can precede this draw's native release.
+     * Earlier draws must remain releasable so older bow inputs can reach that head. */
+    private fun orderedBowSwapDispatchable(player: LocalPlayer): Boolean {
+        if (!mc.isSameThread || bypass || externalPredictionActive() || handling != null ||
+            dispatchingInput != null || inputDispatchedThisTick || recoveryBarrier != null ||
+            recoveryResumePending || recoveryFence.isSuspended(connected) || retainedBowMetadataFence.pending || retainedBowOwner == null ||
+            !chain.canDispatch(false) || !retainedBowUseGate.canRelease(player)) return false
+        val next = waitingInputs.firstOrNull() ?: return false
+        return next.orderedBowSwap && next.player === player && mc.player === player &&
+            next.level === mc.level && next.stream === mc.connection?.connection && next.stream.isConnected &&
+            player.isAlive && !player.isPassenger && !player.isHandsBusy &&
+            mc.gameMode?.isSpectator == false && mc.gui.screen() == null && mc.gui.overlay() == null &&
+            player.inventory.selectedSlot == next.slot && warpTimeouts.stamp(next.stream) != null &&
+            retainedBowItemMatches(next.item, player.inventory.getItem(next.slot)) &&
+            ItemStack.isSameItemSameComponents(next.offhand, player.offhandItem)
+    }
+
+    @JvmStatic fun waitForRetainedDraw(player: Player): Boolean =
+        player is LocalPlayer && !retainedBowUseGate.canRelease(player, orderedBowSwapDispatchable(player))
+
+    @JvmStatic fun retainedDrawReleaseStarted(player: Player) {
+        retainedBowReleaseOwner = null; retainedBowReleaseContext = null
+        if (player !is LocalPlayer) return
+        retainedBowOwner?.let { owner ->
+            if (validateBowMetadataFence()) retainedBowMetadataFence.releaseStarted(owner, nativeInputOccurrence)
+        }
+        retainedBowUseGate.releaseStarted(player)
+        val level = mc.level ?: return
+        val stream = mc.connection?.connection ?: return
+        if (retainedBowOwner != null && retainedBowUseGate.ownsNativeRelease(player) &&
+            retainedBowOwnerMatches(player, level, stream, true)) {
+            retainedBowReleaseOwner = retainedBowOwner
+            retainedBowReleaseContext = AirBowInputOwner(player, level, stream, player.inventory.selectedSlot,
+                player.mainHandItem.copy(), player.offhandItem.copy())
+        }
+    }
+
+    @JvmStatic fun retainedDrawReleaseFinished(player: Player, completed: Boolean) {
+        val owner = retainedBowReleaseOwner
+        val context = retainedBowReleaseContext
+        retainedBowReleaseOwner = null; retainedBowReleaseContext = null
+        if (player is LocalPlayer) {
+            if (retainedBowMetadataFence.releasing) {
+                val current = retainedBowOwner
+                if (current == null || !retainedBowMetadataFence.releaseFinished(current, nativeInputOccurrence, completed))
+                    cancelWaitingInputs("recovery_bow_item_state_release_failed")
+            }
+            if (completed && owner != null && owner === retainedBowOwner && context != null &&
+                retainedBowUseGate.ownsNativeRelease(player) && context.player === player &&
+                mc.player === player && context.level === mc.level && context.stream === mc.connection?.connection &&
+                player.isAlive && context.slot == player.inventory.selectedSlot &&
+                ItemStack.isSameItemSameComponents(context.offhand, player.offhandItem) &&
+                retainedBowItemContext.releaseItemMatches(context.item, player.mainHandItem)) {
+                retainedBowItemContext.releaseCompleted()
+                if (waitingInputs.isNotEmpty() && bowMetadataContext(owner)) warpTimeouts.stamp(context.stream)?.let { stamp ->
+                    retainedBowMetadataFence.ownedReleaseCompleted(owner)
+                    retainedBowMetadataDeadline = stamp
+                    retainedBowMetadataTicks = timeoutTicks
+                }
+            }
+            retainedBowUseGate.releaseFinished(player, completed)
+        }
+    }
+
+    /** The native F-key packet is still unissued; keep its one original delegate after older clicks. */
+    @JvmStatic fun deferOrderedOffhandSwap(action: Runnable): Boolean {
+        // With no unexecuted predecessor, keep native F before native key-up/release.
+        // A live completed draw owns release bookkeeping, not a reason to delay this F.
+        if (!mc.isSameThread || bypass || dispatchingInput != null || externalPredictionActive() ||
+            waitingInputs.isEmpty() || (retainedBowOwner == null && waitingInputs.none { it.stallBow })) return false
+        capturingOrderedBowSwap = true
+        return try {
+            queueInput("offhand_swap_input", false, Runnable {
+                val game = mc.gameMode ?: return@Runnable
+                (game as ZpbwGameModeAccessor).`zpbw$syncCarriedItem`()
+                action.run()
+            })
+        } finally { capturingOrderedBowSwap = false }
+    }
+
+    private fun resetAirBowCadence() {
+        airBowCadence.reset()
+        airBowOwner = null
+    }
+
+    /** Compare captured owners, never the latest physical selection: older valid clicks
+     * retain their place in the queue, but a different bow must not inherit timing debt. */
+    private fun airBowOwnerMatches(next: WaitingInput): Boolean {
+        val owner = airBowOwner ?: return false
+        return owner.matches(next.player, next.level, next.stream, next.slot, next.item, next.offhand)
+    }
+
+    private fun instantAirBow(player: LocalPlayer, main: ItemStack, off: ItemStack): Boolean =
+        AirBowInput.qualifies(main, off, player.hasInfiniteMaterials(), !player.getProjectile(main).isEmpty)
+
+    private fun airBowSessionContinues(): Boolean {
+        val owner = airBowOwner ?: return false
+        val player = mc.player ?: return false
+        val tick = warpTimeouts.stamp(owner.stream)?.nativeTicks ?: return false
+        return owner.player === player && owner.level === mc.level && owner.stream === connected &&
+            mc.connection?.connection === owner.stream && owner.stream.isConnected && player.isAlive &&
+            mc.gui.screen() == null && mc.gui.overlay() == null && !externalPredictionActive() &&
+            (mc.options.keyUse.isDown || airBowCadence.withinRepeatWindow(tick, 4)) &&
+            player.inventory.selectedSlot == owner.slot &&
+            ItemStack.isSameItemSameComponents(owner.item, player.mainHandItem) &&
+            ItemStack.isSameItemSameComponents(owner.offhand, player.offhandItem) &&
+            instantAirBow(player, player.mainHandItem, player.offhandItem) &&
+            mc.hitResult?.type == net.minecraft.world.phys.HitResult.Type.MISS
+    }
+
+    @JvmStatic fun finishInputDispatchTick() {
+        if (waitingInputs.isEmpty() && !retainedBowUseGate.drawing && dispatchingInput == null) clearRetainedBowInputs()
+        finishWheelSelection()
+        inputDispatchedThisTick = false; queuedTickAim = null
+        if (waitingInputs.isEmpty() && !airBowSessionContinues()) resetAirBowCadence()
+    }
 
     /** A held click has no result yet. Resume vanilla's complete hand/block/item decision once,
      * rather than returning a synthetic SUCCESS from its first block-use step. */
     @JvmStatic fun deferUseClick(): Boolean {
         if (externalPredictionActive()) return false
-        if (bypass || dispatchingInput != null || !mc.isSameThread || chain.nativeFallback || (chain.count == 0 && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryResumePending && !positionReportPending() && !recoveryBoundaryPending())) return false
+        val nativePress = if (mc.isSameThread && dispatchingInput == null && !bypass)
+            retainedBowUseGate.takeNativeUseCredit() else false
+        if (mc.isSameThread && !bypass && dispatchingInput == null && waitingInputs.isEmpty() &&
+            airBowCadence.active && !airBowSessionContinues())
+            resetAirBowCadence()
+        if (bypass || dispatchingInput != null || !mc.isSameThread || (chain.nativeFallback && retainedBowOwner == null) || (chain.count == 0 && waitingInputs.isEmpty() && !inputDispatchedThisTick && !airBowCadence.active && !recoveryResumePending && !positionReportPending() && !recoveryBoundaryPending() && retainedBowOwner == null && !capturingQueuedUseCredit)) return false
         val player = mc.player ?: return false
         val level = mc.level ?: return false
         val game = mc.gameMode ?: return false
@@ -1472,14 +2138,34 @@ object ZpbwRuntime {
             EtherwarpPredictor.predictCurrentEtherwarpForRotation(player.yRot, player.xRot, chain.tail?.value?.target,
                 sneakingOverride = NoSneakDelay.sneakForPrediction())?.succeeded == true
         val positionPending = warpClick && positionReportPending()
-        if (warpClick && !positionPending && !waitForMovingLanding(player) && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false
+        if (warpClick && retainedBowOwner == null && !capturingQueuedUseCredit && !positionPending && !waitForMovingLanding(player) && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false
         val main = player.mainHandItem.copy()
         val off = player.offhandItem.copy()
         val state = block?.let { level.getBlockState(it.blockPos) }
         val clickedInput = NoSneakDelay.inputForClick() ?: player.input.keyPresses
-        val queued = deferAction(if (warpClick) "warp_click" else "use_click") {
+        val allowBlockToolWear = !warpClick && block != null
+        // A quiver bow without client ammunition is an instant native air use.
+        // Keep original presses in native input frames, preserving captured tick separation.
+        val airBow = !warpClick && hit.type == net.minecraft.world.phys.HitResult.Type.MISS &&
+            instantAirBow(player, main, off)
+        // A held retry cannot resolve independently while an earlier charged draw has not run.
+        // Real consumed presses remain separate; instant quiver uses retain their existing cadence.
+        val chargedBow = !warpClick && block == null &&
+            AirBowInput.recoverable(main, off, player.hasInfiniteMaterials()) && !airBow
+        if (chargedBow && !nativePress && mc.options.keyUse.isDown && waitingInputs.any {
+                it.stallBow && it.slot == player.inventory.selectedSlot &&
+                    retainedBowItemMatches(it.item, main) && ItemStack.isSameItemSameComponents(it.offhand, off)
+            }) {
+            input.`zpbw$setRightClickDelay`(4)
+            event("BOW_HELD_REPEAT_WAITING_FOR_NATIVE_DRAW")
+            return true
+        }
+        val releasedPredecessor = if (chargedBow && nativePress) waitingInputs.lastOrNull()?.takeIf(::queuedBowOwnsCurrentInput) else null
+        val queued = deferAction(if (warpClick) "warp_click" else "use_click", allowBlockToolWear, airBow) {
             if (mc.gui.screen() != null || mc.gameMode !== game || player.isHandsBusy || game.isDestroying ||
-                !ItemStack.isSameItemSameComponents(main, player.mainHandItem) ||
+                (if (!warpClick && block == null && AirBowInput.recoverable(main, off, player.hasInfiniteMaterials()))
+                    !retainedBowItemMatches(main, player.mainHandItem)
+                else !QueuedBlockToolContext.matches(allowBlockToolWear, main, player.mainHandItem)) ||
                 !ItemStack.isSameItemSameComponents(off, player.offhandItem) ||
                 (!warpClick && block != null && (!player.isWithinBlockInteractionRange(block.blockPos, 0.0) ||
                     level.getBlockState(block.blockPos) != state))) {
@@ -1490,6 +2176,8 @@ object ZpbwRuntime {
                 val advancedEntity = mc.crosshairPickEntity
                 val advancedInput = player.input.keyPresses
                 val delay = input.`zpbw$getRightClickDelay`()
+                val nativeDraw = !warpClick && block == null &&
+                    AirBowInput.recoverable(main, off, player.hasInfiniteMaterials()) && !instantAirBow(player, main, off)
                 try {
                     replayingUseClick = true; replayUseInput = clickedInput
                     player.input.keyPresses = clickedInput
@@ -1512,10 +2200,18 @@ object ZpbwRuntime {
                     replayingUseClick = false; replayUseInput = null
                     player.input.keyPresses = advancedInput
                     input.`zpbw$setHitResult`(advancedHit); mc.crosshairPickEntity = advancedEntity
-                    input.`zpbw$setRightClickDelay`(delay) // Already paid the source click's delay.
+                    // A newly started charged draw keeps vanilla's own reuse delay.
+                    if (!nativeDraw || !player.isUsingItem) input.`zpbw$setRightClickDelay`(delay)
                 }
             }
         }
+        val appended = waitingInputs.lastOrNull()
+        if (queued && releasedPredecessor != null && appended != null && appended !== releasedPredecessor &&
+            waitingInputs.any { it === releasedPredecessor } && waitingInputs.size >= 2 &&
+            waitingInputs.elementAt(waitingInputs.size - 2) === releasedPredecessor &&
+            waitingInputs.none { it.name == "offhand_swap_input" } && queuedBowOwnsCurrentInput(releasedPredecessor) &&
+            queuedBowOwnsCurrentInput(appended) && releasedPredecessor.quickTap.sealByLaterPress(appended.captureId, appended.nativeStartedAt, appended.inputOccurrence))
+            event("QUEUED_BOW_QUICK_TAP_SEALED capture=${releasedPredecessor.captureId} followingCapture=${appended.captureId} nativeTick=${appended.nativeStartedAt}")
         if (queued) input.`zpbw$setRightClickDelay`(4)
         return queued
     }
@@ -1524,7 +2220,7 @@ object ZpbwRuntime {
     /** Keep native attack/interact, swing and other mods' click-scoped observers together. */
     @JvmStatic fun deferEntityClick(attack: Boolean): Boolean {
         if (externalPredictionActive()) return false
-        if (bypass || dispatchingInput != null || !mc.isSameThread || chain.nativeFallback || (chain.count == 0 && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryResumePending)) return false
+        if (bypass || dispatchingInput != null || !mc.isSameThread || (chain.nativeFallback && retainedBowOwner == null) || (chain.count == 0 && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryResumePending && retainedBowOwner == null && !capturingQueuedUseCredit)) return false
         val input = mc as ZpbwMinecraftAccessor
         val hit = input.`zpbw$getHitResult`() as? EntityHitResult ?: return false
         val player = mc.player ?: return false
@@ -1577,7 +2273,7 @@ object ZpbwRuntime {
 
     /** Express an already validated click point in the settled player's native input frame. */
     private fun aimAtClickedPoint(player: LocalPlayer, point: Vec3) {
-        ClickIntentAim.toward(player.eyePosition, point)?.let {
+        ClickIntentAim.toward(player.eyePosition, point, player.yRot)?.let {
             player.yRot = it.first; player.xRot = it.second
             queuedTickAim = it
         }
@@ -1639,11 +2335,11 @@ object ZpbwRuntime {
     /** Run mining after the old movement journal drains, at a normal input boundary. Breaking
      * support inside replay would invalidate the physics of every later held movement. */
     @JvmStatic fun deferMining(pos: net.minecraft.core.BlockPos, continuing: Boolean, action: Runnable): Boolean {
-        if (!mc.isSameThread || externalPredictionActive() || bypass || dispatchingInput != null || chain.nativeFallback) return false
+        if (!mc.isSameThread || externalPredictionActive() || bypass || dispatchingInput != null || (chain.nativeFallback && retainedBowOwner == null)) return false
         // After a queued start, ordinary held mining may continue in the same native tick.
         // inputDispatchedThisTick alone must not create a perpetual continuation backlog.
         val world = mc.level ?: return false
-        if (chain.count == 0 && waitingInputs.isEmpty() && !recoveryResumePending)
+        if (chain.count == 0 && waitingInputs.isEmpty() && !recoveryResumePending && retainedBowOwner == null)
             return continuing && miningReplay.continuedAt(world, world.gameTime)
         val player = mc.player ?: return false
         val game = mc.gameMode ?: return false
@@ -1668,6 +2364,8 @@ object ZpbwRuntime {
 
     /** Hold the native inventory action before vanilla mutates the two displayed stacks. */
     @JvmStatic fun deferInventorySwap(game: MultiPlayerGameMode, player: Player, menuId: Int, index: Int, button: Int): Boolean {
+        if (mc.isSameThread && retainedBowOwner != null && mc.gui.screen() != null)
+            cancelWaitingInputs("recovery_bow_inventory_boundary")
         if (!mc.isSameThread || bypass || handling != null || chain.nativeFallback ||
             recoveryBarrier != null || externalPredictionActive()) return false
         val tail = chain.tail ?: return false
@@ -1718,12 +2416,17 @@ object ZpbwRuntime {
         }
     }
 
-    @JvmStatic fun deferAction(name: String, action: Runnable): Boolean {
+    @JvmStatic fun deferAction(name: String, action: Runnable): Boolean = deferAction(name, false, action)
+
+    private fun deferAction(name: String, allowBlockToolWear: Boolean, action: Runnable): Boolean =
+        deferAction(name, allowBlockToolWear, false, action)
+
+    private fun deferAction(name: String, allowBlockToolWear: Boolean, airBow: Boolean, action: Runnable): Boolean {
         if (externalPredictionActive()) return false
         if (bypass || dispatchingInput != null || !mc.isSameThread) return false
-        if (chain.nativeFallback) return false
-        if (recoveryBarrier != null || recoveryResumePending || waitingInputs.isNotEmpty() || inputDispatchedThisTick || name == "warp_click" || chain.tail?.cut == false)
-            return queueInput(name, name == "warp_click", action)
+        if (chain.nativeFallback && retainedBowOwner == null) return false
+        if (capturingQueuedUseCredit || airBow || (name == "use_click" && mc.player?.let(::nativeAirBowInput) == true) || retainedBowOwner != null || recoveryBarrier != null || recoveryResumePending || waitingInputs.isNotEmpty() || inputDispatchedThisTick || name == "warp_click" || chain.tail?.cut == false)
+            return queueInput(name, name == "warp_click", allowBlockToolWear, airBow, action)
         val tail = chain.tail ?: return false
         if (!tail.cut || !identity(tail.value)) return false
         val player = tail.value.player
@@ -1789,6 +2492,7 @@ object ZpbwRuntime {
         if (chain.pendingSnapshot().any { it.value.use != null })
             suspendRecoveryPrediction(connected, "disconnect_with_issued_use")
         connected?.let(NativeDispatchScopes::clear)
+        cancelledDropPlayer = null
         settlementSample.reset()
         carriedSlots.bind(null)
         miningReplay.reset()
@@ -1797,6 +2501,7 @@ object ZpbwRuntime {
         EtherwarpLocations.reset()
         EtherwarpAudio.clear()
         SmoothLandings.clear()
+        wheelSelection = null
         cancelWaitingInputs("disconnect"); inputDispatchedThisTick = false
         queuedTickAim = null; visibleLook = null
         recoveryBarrier = null; recoveryPhysics = null; recoveryResume.reset(); recoveryAdmissionReady = false
@@ -1805,6 +2510,7 @@ object ZpbwRuntime {
         epoch++; warpTimeouts.bind(null); stallGuard.bind(null); repairRecovery = false
         sneakTiming.reset(epoch)
         chain.clear(); observations.clear(); handling = null; nativeRotation = null; teleportIds.clear()
+        clearNativeInputProvenance()
         connected = null; world = null; sessionPlayer = null; sentRotation = null
         transmittedCollisions.reset()
         movementInputs.reset()
@@ -1814,6 +2520,56 @@ object ZpbwRuntime {
         event("DISCONNECT cleared=true enabled=${mode == Mode.REPLAY}")
     }
     fun status() = "${if (mode == Mode.REPLAY) "on" else "off"}; orderedActions=true, nsd=${NoSneakDelay.enabled}, outboundPrediction=$outboundPrediction, movingChains=${movingChains.key}, pending=${chain.count}/${chain.maximum}, timeoutTicks=$timeoutTicks, recoverySuspended=${recoveryFence.isSuspended(connected)}, drainProved=$recoveryAdmissionReady, recoveryReason=${recoveryFence.reason(connected) ?: "none"}, retained=${chain.size}, genuine=$realTeleports, observedMatches=$observed, settled=$replayed, fallbacks=$failed, motionCorrections=$motionCorrections, physicsRebases=$physicsRebases, logDrops=${log.dropped.get()}, logErrors=${log.errors.get()}, configErrors=$configErrors; remote acceptance not measured"
+
+    // Check the swept footprint at each real move, including the initial crouch and moves
+    // that did not produce a position report. Never load a chunk to prove clearance.
+    private fun supportedFlatMove(player: LocalPlayer, path: FlatStepHistory, delta: Vec3, review: Boolean = false): Boolean {
+        val box = player.boundingBox.expandTowards(delta)
+        val x0 = kotlin.math.floor(box.minX).toInt()
+        val x1 = kotlin.math.floor(box.maxX).toInt()
+        val z0 = kotlin.math.floor(box.minZ).toInt()
+        val z1 = kotlin.math.floor(box.maxZ).toInt()
+        if (x1 - x0 !in 0..3 || z1 - z0 !in 0..3 || player.bbHeight > 2.0f) return false
+        if (!path.cover(x0, x1, z0, z1)) return false
+        val level = player.level()
+        val floorY = path.floor.toInt()
+        val pos = net.minecraft.core.BlockPos.MutableBlockPos()
+        fun flat(x: Int, z: Int): Boolean {
+            if (!level.hasChunk(x shr 4, z shr 4)) return false
+            pos.set(x, floorY - 1, z)
+            val support = level.getBlockState(pos)
+            if (!support.isCollisionShapeFullBlock(level, pos) || !support.fluidState.isEmpty) return false
+            for (dy in 0..2) {
+                pos.set(x, floorY + dy, z)
+                if (!level.getBlockState(pos).isAir) return false
+            }
+            return true
+        }
+        if (review) return path.supported(::flat)
+        for (x in x0..x1) for (z in z0..z1) if (!flat(x, z)) return false
+        return true
+    }
+
+    @JvmStatic fun beginFlatMove(player: LocalPlayer, type: net.minecraft.world.entity.MoverType, delta: Vec3): Any? {
+        if (!mc.isSameThread) return null
+        val p = chain.tail?.value ?: return null
+        val path = p.flatStep ?: return null
+        if (p.player !== player || type != net.minecraft.world.entity.MoverType.SELF ||
+            handling != null || bypass || recoveryBarrier != null || chain.nativeFallback ||
+            player.horizontalCollision || player.isPassenger || player.isFallFlying || player.abilities.flying ||
+            player.isInWater || player.isInLava || !path.begin(player.position(), player.tickCount, delta) ||
+            !supportedFlatMove(player, path, delta)) {
+            path.reject()
+            return null
+        }
+        return path
+    }
+
+    @JvmStatic fun finishFlatMove(token: Any?, player: LocalPlayer, delta: Vec3, completed: Boolean) {
+        val path = token as? FlatStepHistory ?: return
+        path.finish(player.position(), player.tickCount, delta, completed && !player.horizontalCollision &&
+            chain.tail?.value?.flatStep === path)
+    }
 
     private fun physicsState(player: LocalPlayer): List<Double> = listOf(
         Attributes.MOVEMENT_SPEED, Attributes.GRAVITY, Attributes.JUMP_STRENGTH,
@@ -1840,6 +2596,18 @@ object ZpbwRuntime {
         if (handling != null || before.first !== p.player || !identity(p)) return
         val after = physicsState(p.player)
         if (before.second == after) return
+        val flat = p.flatStep
+        if (flat != null && recoveryBarrier == null && !p.dependent && chain.count == 1 &&
+            !chain.hasConfirmedPrefix && p.use != null && !chain.hasActions && waitingInputs.isEmpty() &&
+            dispatchingInput == null && !bypass && !recoveryResumePending && !recoveryFence.isSuspended(p.stream) &&
+            FlatStepHistory.onlyStepChanged(before.second, after) &&
+            flat.complete(p.player.position(), p.player.tickCount) &&
+            supportedFlatMove(p.player, flat, Vec3.ZERO, review = true)) {
+            // The native attribute is already applied. No completed move depended on stepping.
+            event("FLAT_STEP_UPDATE generation=${p.generation} previous=${before.second[FlatStepHistory.STEP]} current=${after[FlatStepHistory.STEP]} moves=${flat.moves} retained=${chain.size}")
+            return
+        }
+        p.flatStep = null
         val obsolete = chain.rebaseJournal()
         if (recoveryBarrier != null) {
             forwardRecoveryEnvelope(p.stream, obsolete)
@@ -1864,7 +2632,7 @@ object ZpbwRuntime {
         // It stays held until the genuine response; no extra packet or simulation tick is added.
         (p.player as ZpbwPlayerAccessor).`zpbw$setPositionReminder`(20)
         physicsRebases++
-        event("PHYSICS_REBASE pending=${chain.count} discarded=${obsolete.size} speedBefore=${before.second[0]} speedAfter=${after[0]} target=${xyz(p.target)} crouching=${p.player.isCrouching} input=${p.player.input.keyPresses} sentInput=${p.player.lastSentInput}")
+        event("PHYSICS_REBASE stepBefore=${before.second[FlatStepHistory.STEP]} stepAfter=${after[FlatStepHistory.STEP]} pending=${chain.count} discarded=${obsolete.size} speedBefore=${before.second[0]} speedAfter=${after[0]} target=${xyz(p.target)} crouching=${p.player.isCrouching} input=${p.player.input.keyPresses} sentInput=${p.player.lastSentInput}")
     }
     @JvmStatic fun previousSneakForPhysics(player: LocalPlayer, original: Boolean): Boolean {
         if (!mc.isSameThread || player !== sessionPlayer || externalPredictionActive()) return original
@@ -1907,7 +2675,9 @@ object ZpbwRuntime {
             sneakTiming.reset(epoch)
             chain.clear(); observations.clear(); handling = null; nativeRotation = null
             teleportIds.bind(stream, mc.level) // Clears on world-only changes too, with the same TCP connection.
+            clearNativeInputProvenance()
             connected = stream; world = mc.level; sessionPlayer = mc.player; sentRotation = null
+            wheelSelection = null
             cancelWaitingInputs("session_changed"); inputDispatchedThisTick = false
             queuedTickAim = null; visibleLook = null
             recoveryBarrier = null; recoveryPhysics = null; recoveryResume.reset(); recoveryAdmissionReady = false
@@ -1926,6 +2696,7 @@ object ZpbwRuntime {
     /** Before vanilla replaces its player/world but preserves the game-mode sender cache. */
     @JvmStatic fun beforeWorldReplacement(stream: Connection) {
         if (!mc.isSameThread || stream !== connected) return
+        if (retainedBowMetadataFence.tracked) invalidateBowMetadataFence("recovery_bow_item_state_world_replacement")
         settlementSample.reset()
         SmoothLandings.clear()
         carriedSlots.abandon(stream)?.let { slot ->
@@ -1935,7 +2706,7 @@ object ZpbwRuntime {
     }
     internal fun settingsSnapshot() = ZpbwSettings(mode == Mode.REPLAY, NoSneakDelay.enabled, timeoutTicks,
         firstInstall, chain.maximum, reducedChatLogs, disableChatLogs, disableInRestrictedLocations, overlayOptions,
-        SmoothLandings.enabled, outboundPrediction, movingChains)
+        SmoothLandings.enabled, outboundPrediction, movingChains, SmoothLandings.interpolationEnabled)
     private fun saveSettings(): Boolean = try {
         settingsStore.save(settingsSnapshot()); true
     } catch (failure: Exception) {
@@ -1952,7 +2723,17 @@ object ZpbwRuntime {
             finishRecoveryBarrier(reason, restore)
             return
         }
-        if (chain.count > 0) cancelWaitingInputs(reason)
+        val retainBows = reason == "experimental_server_stall" && retainForRecovery && canRetainStalledBowInputs()
+        if (retainBows) {
+            retainedBowOwner = chain.head!!.value
+            val first = waitingInputs.first { it.stallBow }
+            retainedBowInputOwner = AirBowInputOwner(first.player, first.level, first.stream, first.slot, first.item, first.offhand)
+            retainedBowCadence.begin()
+            retainedBowItemContext.clear()
+            waitingInputs.forEach(::admitRetainedBowHistory)
+            resetAirBowCadence()
+            event("RECOVERY_BOW_INPUTS_RETAINED generation=${retainedBowOwner!!.generation} count=${waitingInputs.size}")
+        } else if (chain.count > 0) cancelWaitingInputs(reason)
         inputDispatchedThisTick = false
         queuedTickAim = null
         movementInputs.clearRebase()
@@ -2017,6 +2798,7 @@ object ZpbwRuntime {
         if (externalPredictionActive()) return null
         if (!mc.isSameThread || entity !== mc.player) return null
         attach(); drainTimeouts()
+        if (retainedBowOwner != null) cancelWaitingInputs("authoritative_motion_changed")
         if (chain.nativeFallback) return null
         recoveryBarrier?.let { return it.takeIf { barrier -> identity(barrier.owner) } }
         val p = chain.head?.value ?: return null
@@ -2059,6 +2841,7 @@ object ZpbwRuntime {
         if (player === sessionPlayer) {
             recoveryResume.inputSampled()
             recoveryFence.inputSampled(connected)
+            if (validateBowMetadataFence()) retainedBowMetadataFence.inputSampled()
         }
     }
 

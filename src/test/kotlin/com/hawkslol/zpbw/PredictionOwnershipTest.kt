@@ -1,7 +1,5 @@
 package com.hawkslol.zpbw
 
-import com.hawkslol.zpbw.nativebridge.NativeResponseStep
-
 import kotlin.test.*
 
 class PredictionOwnershipTest {
@@ -63,22 +61,31 @@ class PredictionOwnershipTest {
         val next = Any(); lease.bind(next, w, p); assertTrue(lease.tryAcquire(owner, true, ready))
         lease.invalidateConnection(c); assertTrue(lease.owns(owner, true))
     }
-    @Test fun actualChainAndInputCommitmentMustFinishBeforeOwnershipTransfers() {
-        val lease = bound(); val owner = Any(); val chain = ChainLedger<String, String>(responseContract = TestResponseContracts.PAIR); val latch = TickInputLatch<String>()
-        fun acquire() = lease.tryAcquire(owner, true, PredictionOwnership.DrainState(
-            pending = chain.count, retained = chain.size, actions = chain.hasActions,
-            handling = chain.handling, inputCommitted = latch.value != null))
-        chain.add(1, "warp"); chain.cut(1); chain.retain("click", action = true)
-        assertFalse(acquire()); chain.genuine(1, 42); assertFalse(acquire())
-        chain.response(42, NativeResponseStep.ACCEPT_ID); assertFalse(acquire()); chain.response(42, NativeResponseStep.POSITION_ROTATION)
-        assertEquals(listOf("click"), chain.settle(1, 42))
-        latch.commit("sneak"); assertFalse(acquire())
-        latch.sample("unsneak"); assertFalse(acquire())
-        latch.finishTick()
-        assertTrue(acquire()); assertTrue(lease.release(owner, true))
-        assertEquals("current", latch.sample("current"), "Ownership handoff must not leave an old deferred input")
-        // The same ledger can predict normally again; handoff never toggles or retires it.
-        chain.add(2, "manual"); chain.cut(2); assertEquals(1, chain.count)
-        assertFalse(acquire())
+
+    @Test fun partialSessionTeardownRevokesAnActiveOwnerUntilTheNextCompleteBinding() {
+        val lease = PredictionOwnership()
+        val connection = Any()
+        val world = Any()
+        val player = Any()
+        val originalOwner = Any()
+        val nextOwner = Any()
+        lease.bind(connection, world, player)
+        assertTrue(lease.tryAcquire(originalOwner, true, ready))
+
+        // During a world replacement the transport can survive a tick without its player.
+        lease.bind(connection, world, null)
+        assertFalse(lease.active())
+        assertFalse(lease.owns(originalOwner, true))
+        assertFalse(lease.tryAcquire(nextOwner, true, ready))
+        lease.bind(connection, Any(), Any())
+        assertTrue(lease.tryAcquire(nextOwner, true, ready))
+        assertFalse(lease.release(originalOwner, true))
+        assertTrue(lease.owns(nextOwner, true))
+
+        // A repeated lifecycle reset is harmless; rebinding never restores the previous owner.
+        repeat(2) { lease.bind(null, null, null) }
+        lease.bind(connection, world, player)
+        assertFalse(lease.active())
+        assertFalse(lease.owns(nextOwner, true))
     }
 }

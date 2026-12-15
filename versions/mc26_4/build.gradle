@@ -1,0 +1,166 @@
+plugins {
+    id 'net.fabricmc.fabric-loom'
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+description = 'Headless adapter verification for Minecraft 26.4-pre-2'
+def product = file('../..').canonicalFile
+def manifest = new groovy.json.JsonSlurper().parse(new File(product, 'native-targets.json'))
+def preview = manifest.previewVerification
+def game = preview.minecraft
+if (preview.lane != '26.4' || game != '26.4-pre-2' || preview.installable != false ||
+        projectDir.canonicalFile != new File(product, preview.projectRoot).canonicalFile) {
+    throw new GradleException('Incorrect preview adapter root or exact game identity')
+}
+def source = new File(product, 'src')
+def kt = 'kotlin/com/hawkslol/zpbw/'
+def sharedMain = ['UpdateChecker', 'PredictionOwnership'].collect { new File(source, "main/${kt}${it}.kt") }
+def commonMain = ['NativeReportClipboard', 'NativeTextFocus'].collect {
+    new File(source, "common26_3_26_4/${kt}nativebridge/${it}.kt")
+}
+def previewMain = preview.sourceOwnership.overrides.collect {
+    new File(product, "${preview.sourceOwnership.nativeRoot}/${it}")
+}
+def sharedTest = ['UpdateCheckerTest', 'PredictionOwnershipTest', 'NativeTestTarget', 'NativeGameMethodsTest'].collect {
+    new File(source, "test/${kt}${it}.kt")
+}
+def previewTest = ['LoaderGameIdentityTest', 'MenuEditorTest', 'MenuOverlayPipelineTest', 'MenuSoundTest'].collect {
+    new File(source, "native26_4Test/${kt}${it}.kt")
+}
+def mainInputs = (sharedMain + commonMain + previewMain).toSet()
+def testInputs = (sharedTest + previewTest).toSet()
+
+repositories { mavenCentral() }
+dependencies {
+    minecraft "com.mojang:minecraft:${game}"
+    implementation "net.fabricmc:fabric-loader:${preview.loader}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${preview.fabricApi}"
+    implementation "net.fabricmc:fabric-language-kotlin:${manifest.fabricLanguageKotlin}"
+    testImplementation 'org.jetbrains.kotlin:kotlin-test'
+}
+dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
+kotlin { jvmToolchain(25) }
+
+// Shared and native source trees contain same-named adapters. Select complete file
+// paths so a stable adapter can never satisfy a missing preview implementation.
+kotlin.sourceSets.main.kotlin {
+    setSrcDirs([new File(source, 'main/kotlin'), new File(source, 'common26_3_26_4/kotlin'), new File(source, 'native26_4/kotlin')])
+    include { it.directory || mainInputs.contains(it.file) }
+}
+kotlin.sourceSets.test.kotlin {
+    setSrcDirs([new File(source, 'test/kotlin'), new File(source, 'native26_4Test/kotlin')])
+    include { it.directory || testInputs.contains(it.file) }
+}
+sourceSets.configureEach {
+    java.setSrcDirs([])
+    resources.setSrcDirs([])
+}
+
+def sourceCheck = tasks.register('verifyAdapterSources') {
+    doLast {
+        def expectedControls = ['build.gradle', 'settings.gradle', 'gradle.properties', 'gradle.lockfile',
+                                'gradle/verification-metadata.xml'].collect { file(it) }.toSet()
+        def controls = fileTree(projectDir) {
+            exclude '.gradle/**', '.kotlin/**', 'build/**', 'logs/**'
+        }.files
+        if (controls != expectedControls)
+            throw new GradleException("Unexpected preview root files: ${controls - expectedControls}; missing: ${expectedControls - controls}")
+        def owned = ['native26_4', 'native26_4Test', 'common26_3_26_4'].collectMany { fileTree(new File(source, it)).files }.toSet()
+        def expected = (previewMain + previewTest + commonMain).toSet()
+        if (owned != expected) throw new GradleException("Unexpected preview files: ${owned - expected}; missing: ${expected - owned}")
+        (mainInputs + testInputs).each { f ->
+            if (!f.isFile() || f.canonicalFile != f) throw new GradleException("Missing or redirected adapter input: $f")
+        }
+        if (kotlin.sourceSets.main.kotlin.files != mainInputs || kotlin.sourceSets.test.kotlin.files != testInputs)
+            throw new GradleException('Effective Kotlin sources differ from the preview allowlist')
+    }
+}
+def archiveCheck = tasks.register('verifyNativeArchive', Exec) {
+    doFirst {
+        def markers = ['net/minecraft/client/Minecraft.class', 'net/minecraft/client/player/LocalPlayer.class',
+                       'net/minecraft/client/multiplayer/ClientPacketListener.class', 'net/minecraft/network/Connection.class',
+                       'com/mojang/blaze3d/platform/InputConstants.class']
+        def nativeModule = 'minecraft-merged-21ab539485'
+        def lanes = new File(product, 'versions').toPath()
+        def markersByFile = [:]
+        def archives = ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].collect { name ->
+            def config = configurations.getByName(name)
+            def files = config.files.collect { it.canonicalFile }.toSet()
+            def resolvedFiles = [] as Set
+            def candidates = []
+            config.incoming.artifacts.artifacts.each { artifact ->
+                def f = artifact.file.canonicalFile
+                def id = artifact.id.componentIdentifier
+                if (!(id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier))
+                    throw new GradleException("Unpinned file or project dependency on $name: $f")
+                if (id.group == 'net.minecraft' && id.module == nativeModule && id.version == game) {
+                    candidates << f
+                } else if (f.toPath().startsWith(lanes) || id.group == 'net.minecraft') {
+                    throw new GradleException("Foreign lane artifact on $name: $f")
+                }
+                if (!f.isFile() || !resolvedFiles.add(f)) throw new GradleException("Invalid resolved artifact on $name: $f")
+                if (!markersByFile.containsKey(f)) {
+                    markersByFile[f] = new java.util.zip.ZipFile(f).withCloseable { zip ->
+                        markers.findAll { zip.getEntry(it) != null }
+                    }
+                }
+            }
+            if (resolvedFiles != files || candidates.size() != 1)
+                throw new GradleException("Incomplete resolved inventory or wrong native archive count on $name")
+            def expected = candidates.first()
+            markers.each { marker ->
+                if (files.findAll { markersByFile[it].contains(marker) } != [expected].toSet())
+                    throw new GradleException("Expected the generated game archive to be the sole owner of $marker on $name")
+            }
+            expected
+        }.toSet()
+        if (archives.size() != 1) throw new GradleException('Preview classpaths disagree on the native archive')
+        commandLine 'python', new File(product, 'tools/verify_native_archive.py'), '--native', game, '--jar', archives.first()
+    }
+}
+tasks.matching { it.name in ['compileKotlin', 'compileTestKotlin', 'test'] }.configureEach {
+    dependsOn sourceCheck, archiveCheck
+}
+test {
+    useJUnitPlatform()
+    systemProperty 'java.awt.headless', 'true'
+    systemProperty 'zpbw.previewGameId', game
+    systemProperty 'zpbw.nativeTarget', game
+    systemProperty 'zpbw.previewLoaderPredicate', preview.loaderMinecraftPredicate
+    def client = new File(gradle.gradleUserHomeDir, "caches/fabric-loom/${game}/minecraft-client.jar")
+    inputs.file(client)
+    systemProperty 'zpbw.previewClient', client.path
+}
+
+// Expand the genuine product resource tree in a separate report directory. The adapter
+// source set stays independent from these declarations of the eventual product entry points.
+def preflightDir = layout.buildDirectory.dir('reports/preview-product')
+def resourceStage = tasks.register('stagePreviewProductResources', Sync) {
+    def values = [version: preview.productVersion, minecraft_version: preview.loaderMinecraftPredicate,
+                  loader_version: preview.loader, fabric_api_version: preview.fabricApi,
+                  fabric_kotlin_version: manifest.fabricLanguageKotlin]
+    inputs.properties(values)
+    into preflightDir.map { it.dir('resources') }
+    from(new File(source, 'main/resources')) {
+        filesMatching('fabric.mod.json') { expand(values) }
+    }
+    from(new File(product, 'LICENSE'))
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+tasks.named('test') {
+    dependsOn resourceStage
+    def descriptor = preflightDir.get().file('resources/fabric.mod.json').asFile
+    inputs.file(descriptor)
+    systemProperty 'zpbw.previewDescriptor', descriptor.path
+    systemProperty 'zpbw.previewProductVersion', preview.productVersion
+}
+def packagingCheck = tasks.register('verifyPreviewPackaging', Exec) {
+    dependsOn resourceStage, 'compileKotlin'
+    workingDir product
+    commandLine 'python', '-B', new File(product, 'tools/verify_preview_resources.py')
+}
+tasks.named('check') { dependsOn packagingCheck }
+
+// This standalone root contains only testable adapters. It has no mod entry point.
+tasks.withType(AbstractArchiveTask).configureEach { enabled = false }
+tasks.matching { it.name in ['runClient', 'runServer'] }.configureEach { enabled = false }

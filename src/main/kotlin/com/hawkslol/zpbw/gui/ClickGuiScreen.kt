@@ -3,23 +3,22 @@ package com.hawkslol.zpbw.gui
 import com.hawkslol.zpbw.ZpbwClient
 import com.hawkslol.zpbw.ZpbwMessages
 import com.hawkslol.zpbw.ZpbwRuntime
+import com.hawkslol.zpbw.nativebridge.NativeGuiTexture
+import com.hawkslol.zpbw.nativebridge.NativeSettingsScreen
 import com.hawkslol.zpbw.nativebridge.NativeTextFocus
+import com.hawkslol.zpbw.nativebridge.createMenuEditor
 import com.hawkslol.zpbw.overlay.EtherwarpAudio
 import com.hawkslol.zpbw.overlay.EtherwarpOptions
 import com.hawkslol.zpbw.overlay.EtherwarpSoundTiming
 import com.hawkslol.zpbw.overlay.OverlayShape
 import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.gui.GuiGraphicsExtractor
-import net.minecraft.client.gui.font.TextFieldHelper
 import net.minecraft.client.gui.screens.ConfirmLinkScreen
-import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
-import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.network.chat.Component
-import net.minecraft.client.renderer.texture.DynamicTexture
 import net.minecraft.resources.Identifier
 import org.lwjgl.system.MemoryUtil
 import java.awt.image.BufferedImage
@@ -27,7 +26,7 @@ import java.awt.image.DataBufferInt
 import java.net.URI
 import kotlin.math.roundToInt
 
-internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
+internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Settings")) {
     private var page = categoryMemory.category
         set(value) {
             if (field != value) { scroll = 0.0; scrollbarGrab = null }
@@ -56,17 +55,15 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
     private var preview: Pair<String, SimpleSoundInstance>? = null
     private val editingHex get() = focus == GuiAction.COLOR_HEX
     private val hexEditor by lazy {
-        TextFieldHelper({ picker.hexText }, ::updateHex, TextFieldHelper.createClipboardGetter(minecraft),
-            TextFieldHelper.createClipboardSetter(minecraft), { HEX_INPUT.matches(it) })
+        createMenuEditor(minecraft, { picker.hexText }, ::updateHex, HEX_INPUT::matches)
     }
     private val soundSearch by lazy {
-        TextFieldHelper({ picker.search }, { filterSounds(it, 0) }, TextFieldHelper.createClipboardGetter(minecraft),
-            TextFieldHelper.createClipboardSetter(minecraft), { SOUND_QUERY.matches(it) })
+        createMenuEditor(minecraft, { picker.search }, { filterSounds(it, 0) }, SOUND_QUERY::matches)
     }
 
     override fun isPauseScreen() = false
 
-    override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+    override fun drawSettings(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
         val viewport = viewport() ?: return
         val values = values()
         val pane = settingsPane(values)
@@ -78,10 +75,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         val rasterHeight = (ClickGuiViewport.HEIGHT * pixelScale).roundToInt().coerceAtLeast(1)
         val surface = panel?.takeIf { it.width == rasterWidth && it.height == rasterHeight } ?: run {
             releasePanel()
-            PanelTexture(rasterWidth, rasterHeight).also {
-                minecraft.textureManager.register(PANEL_TEXTURE, it.texture)
-                panel = it
-            }
+            PanelTexture(rasterWidth, rasterHeight).also { panel = it }
         }
         val shownPicker = picker.copy(
             hexCursor = if (editingHex) hexEditor.cursorPos else null,
@@ -100,8 +94,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         try {
             graphics.pose().translate(viewport.left.toFloat(), viewport.top.toFloat())
                 .scale(viewport.scaleX.toFloat(), viewport.scaleY.toFloat())
-            graphics.blit(RenderPipelines.GUI_TEXTURED, PANEL_TEXTURE, 0, 0, 0f, 0f,
-                ClickGuiViewport.WIDTH, ClickGuiViewport.HEIGHT, rasterWidth, rasterHeight, rasterWidth, rasterHeight)
+            surface.texture.blit(graphics, ClickGuiViewport.WIDTH, ClickGuiViewport.HEIGHT)
         } finally {
             graphics.pose().popMatrix()
         }
@@ -309,7 +302,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         val previousPage = page
         when (action) {
             GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.SOUND_ON_FAILED_HELP,
-            GuiAction.MOVING_CHAINS_HELP -> Unit
+            GuiAction.MOVING_CHAINS_HELP, GuiAction.NSD_HELP -> Unit
             GuiAction.OVERLAY -> page = GuiPage.OVERLAY
             GuiAction.BLINKWARP -> page = GuiPage.BLINKWARP
             GuiAction.NO_SNEAK_DELAY -> page = GuiPage.NO_SNEAK_DELAY
@@ -344,6 +337,10 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
             GuiAction.SMOOTH_LANDINGS -> if (!ZpbwRuntime.configureSmoothLandings(!values.smoothLandings)) {
                 warning = true
                 notice = "Could not save Smooth Landings (Visual)."
+            }
+            GuiAction.CAMERA_INTERPOLATION -> if (!ZpbwRuntime.configureCameraInterpolation(!values.cameraInterpolation)) {
+                warning = true
+                notice = "Could not save Camera Interpolation (Visual)."
             }
             GuiAction.RESET_BLINKWARP -> {
                 warning = !ZpbwRuntime.resetBlinkwarpToOptimizedDefaults()
@@ -420,7 +417,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
                         if (notice == COPYING_LOGS) {
                             warning = !result.copied
                             notice = when {
-                                result.copied -> "Copied debug logs."
+                                result.copied -> "Copied debug logs to clipboard."
                                 result.file != null -> "Saved to logs/zpbw/latest.txt"
                                 else -> "Clipboard unavailable. Logs printed to console."
                             }
@@ -465,7 +462,7 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
         var overlay = pendingLineWidth?.let { etherwarpOverlay.copy(lineWidth = it) } ?: etherwarpOverlay
         pendingSoundAdjustment?.let { overlay = updateSoundOption(overlay, checkNotNull(activeSlider), it) }
         ClickGuiValues(enabled, noSneakDelay, chainMax, timeoutTicks, reducedChatLogs, disableChatLogs,
-            disableInRestrictedLocations, overlay, smoothLandings, outboundPrediction, movingChains)
+            disableInRestrictedLocations, overlay, smoothLandings, outboundPrediction, movingChains, cameraInterpolation)
     }
 
     private fun viewport(): ClickGuiViewport? {
@@ -486,22 +483,21 @@ internal class ClickGuiScreen : Screen(Component.literal("ZPBW Settings")) {
     }
 
     private fun releasePanel() {
-        if (panel == null) return
+        val surface = panel ?: return
         panel = null
-        minecraft.textureManager.release(PANEL_TEXTURE)
+        surface.texture.close()
     }
 
-    private class PanelTexture(val width: Int, val height: Int) {
-        val texture = DynamicTexture("ZPBW menu", width, height, true)
+    private inner class PanelTexture(val width: Int, val height: Int) {
         private val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val texture = NativeGuiTexture(minecraft.textureManager, PANEL_TEXTURE, width, height)
         private var previous: ClickGuiFrame? = null
 
         fun update(frame: ClickGuiFrame) {
             if (frame == previous) return
             ClickGuiRaster.paint(image, frame)
             val source = (image.raster.dataBuffer as DataBufferInt).data
-            val pixels = checkNotNull(texture.pixels)
-            val abgr = MemoryUtil.memIntBuffer(pixels.pointer, source.size)
+            val abgr = MemoryUtil.memIntBuffer(texture.pixels.pointer, source.size)
             for (i in source.indices) {
                 val argb = source[i]
                 abgr.put(i, (argb and 0xFF00FF00.toInt()) or ((argb and 0x00FF0000) ushr 16) or ((argb and 0xFF) shl 16))

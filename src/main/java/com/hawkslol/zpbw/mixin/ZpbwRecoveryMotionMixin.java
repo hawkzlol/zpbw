@@ -10,6 +10,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Failed-chain transport recovery only; ordinary movement and input sampling stay native. */
 @Mixin(LocalPlayer.class)
 public abstract class ZpbwRecoveryMotionMixin {
+    @Inject(method = "startUsingItem(Lnet/minecraft/world/InteractionHand;)V", at = @At(value = "FIELD",
+        target = "Lnet/minecraft/client/player/LocalPlayer;startedUsingItem:Z", opcode = org.objectweb.asm.Opcodes.PUTFIELD,
+        shift = At.Shift.AFTER), require = 1, allow = 1)
+    private void zpbw$nativeDrawStarted(CallbackInfo ci) {
+        ZpbwRuntime.retainedBowActivationChanged((LocalPlayer)(Object)this, true);
+    }
+    @Inject(method = "stopUsingItem()V", at = @At(value = "FIELD",
+        target = "Lnet/minecraft/client/player/LocalPlayer;startedUsingItem:Z", opcode = org.objectweb.asm.Opcodes.PUTFIELD,
+        shift = At.Shift.AFTER), require = 1, allow = 1)
+    private void zpbw$nativeDrawStopped(CallbackInfo ci) {
+        ZpbwRuntime.retainedBowActivationChanged((LocalPlayer)(Object)this, false);
+    }
     @Inject(method = "aiStep", at = @At("HEAD"))
     private void zpbw$beforeRecoveryPhysics(CallbackInfo ci) {
         ZpbwRuntime.beforeRecoveryPhysics((LocalPlayer)(Object)this);

@@ -156,11 +156,11 @@ class MiningInputPolicyTest {
         assertContains(mining, "player.isWithinBlockInteractionRange(target, 0.0)")
         assertContains(mining, "world.getBlockState(target) == expected")
         assertContains(mining, "MiningInputPolicy.canContinue(mc.options.keyAttack.isDown")
-        assertContains(mining, "if (chain.count == 0 && waitingInputs.isEmpty() && !recoveryResumePending)")
+        assertContains(mining, "if (chain.count == 0 && waitingInputs.isEmpty() && !recoveryResumePending && retainedBowOwner == null)")
         assertContains(mining, "return continuing && miningReplay.continuedAt(world, world.gameTime)")
         val dispatch = runtime.substringAfter("@JvmStatic fun dispatchWaitingInput()").substringBefore("@JvmStatic fun finishInputDispatchTick()")
         assertContains(dispatch, "if (!chain.canDispatch(next.warp)) return")
         assertContains(dispatch, "MiningInputPolicy.isMining(next.name)")
-        assertContains(dispatch, "ItemStack.isSameItemSameComponents(next.item, player.inventory.getItem(next.slot))")
+        assertContains(dispatch, "QueuedBlockToolContext.matches(next.allowBlockToolWear, next.item, player.inventory.getItem(next.slot))")
     }
 }

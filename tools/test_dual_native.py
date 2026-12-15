@@ -6,6 +6,7 @@ classes. Passing these tests establishes no Minecraft/Mixin/runtime qualificatio
 import copy
 import importlib.util
 import json
+import struct
 from pathlib import Path
 import tempfile
 import time
@@ -21,6 +22,26 @@ import zipfile
 SPEC = importlib.util.spec_from_file_location('verify_dual_native', Path(__file__).with_name('verify_dual_native.py'))
 verifier = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verifier)
+
+
+def identity_class(target, field='TARGET', decoy=''):
+    def words(*values):
+        return struct.pack('>' + 'H' * len(values), *values)
+
+    def utf8(text):
+        value = text.encode('ascii')
+        return b'\x01' + words(len(value)) + value
+
+    constants = [
+        utf8('com/hawkslol/zpbw/nativebridge/NativeIdentity'), b'\x07' + words(1),
+        utf8('java/lang/Object'), b'\x07' + words(3),
+        utf8(field), utf8('Ljava/lang/String;'), utf8('ConstantValue'),
+        utf8(target), b'\x08' + words(8), utf8(decoy),
+    ]
+    return (bytes.fromhex('cafebabe00000045') + words(len(constants) + 1) + b''.join(constants)
+            + words(0x31, 2, 4, 0, 1)  # public final class, one field
+            + words(0x19, 5, 6, 1, 7) + struct.pack('>I', 2) + words(9)
+            + words(0, 0))  # no methods or class attributes
 
 
 class NativeGuardTests(unittest.TestCase):
@@ -83,7 +104,7 @@ class NativeGuardTests(unittest.TestCase):
                    ('zpbw.mixins.json', json.dumps(registry)),
                    ('com/hawkslol/zpbw/mixin/ExampleMixin.class', b'\xca\xfe\xba\xbe\x00\x00\x00\x45packaging-fixture'),
                    ('com/hawkslol/zpbw/ZpbwClient.class', b'\xca\xfe\xba\xbe\x00\x00\x00\x45packaging-fixture'),
-                   ('com/hawkslol/zpbw/nativebridge/NativeIdentity.class', b'\xca\xfe\xba\xbe\x00\x00\x00\x45' + (identity or target).encode()),
+                   ('com/hawkslol/zpbw/nativebridge/NativeIdentity.class', identity_class(identity or target)),
                    ('com/hawkslol/zpbw/api/ExternalPredictionLease.class', b'\xca\xfe\xba\xbe\x00\x00\x00\x45packaging-fixture'),
                    ('dev/zpbw/candidate/api/ExternalPredictionLease.class', b'\xca\xfe\xba\xbe\x00\x00\x00\x45packaging-fixture')]
         with warnings.catch_warnings():
@@ -221,6 +242,28 @@ class NativeGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'replacement manifest'):
             verifier.source_routes(self.root, self.definitions, '26.2')
 
+    def test_duplicate_native_source_declaration_is_rejected(self):
+        required = self.definitions['targets']['26.2']['requiredNativeFiles']
+        required.append(required[0])
+        with self.assertRaisesRegex(ValueError, 'Duplicate native source declaration'):
+            verifier.source_routes(self.root, self.definitions, '26.2')
+
+    def test_common_kotlin_sources_have_an_explicit_owner_and_inventory(self):
+        common = 'src/common26_3_26_4'
+        relative = 'kotlin/com/example/Common.kt'
+        self.write(common + '/' + relative, 'package com.example\nobject Common\n')
+        stable = self.definitions['targets']['26.3']
+        stable.update(commonSourceRoot=common, commonFiles=[relative])
+        routes = verifier.source_routes(self.root, self.definitions, '26.3')
+        self.assertEqual(routes[relative]['owner'], 'common26_3_26_4')
+        self.assertNotIn(relative, verifier.source_routes(self.root, self.definitions, '26.2'))
+        self.definitions['targets']['26.2'].update(commonSourceRoot=common, commonFiles=[relative])
+        with self.assertRaisesRegex(ValueError, 'Wrong common source owner'):
+            verifier.source_routes(self.root, self.definitions, '26.2')
+        stable['commonFiles'].append('kotlin/com/example/Missing.kt')
+        with self.assertRaisesRegex(ValueError, 'Common source inventory'):
+            verifier.source_routes(self.root, self.definitions, '26.3')
+
     def test_duplicate_fqcn_across_different_java_and_kotlin_paths_is_rejected(self):
         self.write('src/main/java/different/Name.java', 'package com.example;\npublic class Shared {}\n')
         with self.assertRaisesRegex(ValueError, 'Duplicate FQCN: com.example.Shared'):
@@ -288,9 +331,21 @@ class NativeGuardTests(unittest.TestCase):
                 verifier.inspect_jar(self.jar(extras=[(name, b'private')]), '26.2', self.version)
 
     def test_native_class_marker_cannot_contain_opposite_or_missing_identity(self):
-        for identity in ['26.3', '26.2 26.3', 'unknown']:
+        for identity in ['26.3', '26.2 26.3', '26.2-pre-2', 'unknown']:
             with self.subTest(identity=identity), self.assertRaisesRegex(ValueError, 'native identity mismatch'):
                 verifier.inspect_jar(self.jar(identity=identity), '26.2', self.version)
+
+    def test_exact_string_field_owns_the_packaged_game_identity(self):
+        data = identity_class('26.4-pre-2', decoy='26.4')
+        self.assertEqual('26.4-pre-2', verifier.compiled_native_target(data))
+        with self.assertRaisesRegex(ValueError, 'one native identity TARGET'):
+            verifier.compiled_native_target(identity_class('26.4-pre-2', field='LANE', decoy='TARGET'))
+        with self.assertRaises(ValueError):
+            verifier.compiled_native_target(data[:30])
+
+    def test_unknown_game_cannot_inherit_a_stable_target(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown native product target'):
+            verifier.inspect_jar(self.jar(target='26.4-pre-999'), '26.4-pre-999', self.version)
 
     def test_client_environment_license_and_pinned_dependencies_are_required(self):
         for field, value in [('environment', '*'), ('license', 'Other'), ('java', '>=17'),
@@ -463,6 +518,9 @@ class NativeGuardTests(unittest.TestCase):
 
     def test_bootstrap_flags_request_checksums_and_never_collect_unchanged_inputs(self):
         from types import SimpleNamespace
+        # Bootstrap execution follows the maintained lane; other cases inspect synthetic archives.
+        self.definitions['targets'].pop('26.2')
+        verifier.write_json(self.root / 'native-targets.json', self.definitions)
         calls=[]
         def fake_gradle(arguments,**kwargs):
             self.assertIn('--write-locks',arguments)
@@ -476,7 +534,7 @@ class NativeGuardTests(unittest.TestCase):
              mock.patch.object(verifier.subprocess,'run',side_effect=fake_gradle),mock.patch.object(verifier,'collect_pair') as collect:
             self.assertEqual(verifier.main(SimpleNamespace(initialize_locks=True)),0)
             collect.assert_not_called()
-        self.assertEqual(calls,list(verifier.TARGETS))
+        self.assertEqual(calls,list(verifier.ACTIVE_TARGETS))
         receipts=list((self.root/'artifacts/build-runs').glob('*/BOOTSTRAP_NOT_COLLECTED.json'))
         self.assertEqual(len(receipts),1)
         state=json.loads(receipts[0].read_text());self.assertEqual(state['sourceDigestBefore'],state['sourceDigestAfter'])
@@ -516,6 +574,17 @@ class NativeGuardTests(unittest.TestCase):
         report['nativeOwners']={name:copy.deepcopy(replacement) for name in verifier.NATIVE_CLASSES}
         with self.assertRaisesRegex(ValueError,'owner version ID mismatch'):
             self.check_report(lane,routes,report)
+
+    def test_preview_outputs_are_foreign_to_a_stable_classpath_even_with_matching_bytes(self):
+        lane, routes, report = self.effective('26.3')
+        entry = report['classpaths']['testRuntimeClasspath'][0]
+        original = Path(entry['path'])
+        preview = self.root / 'versions/mc26_4/build/libs' / original.name
+        preview.parent.mkdir(parents=True)
+        preview.write_bytes(original.read_bytes())
+        entry['path'] = str(preview)
+        with self.assertRaisesRegex(ValueError, 'Opposite native/stale classpath'):
+            self.check_report(lane, routes, report, target='26.3')
 
     def test_report_source_owner_and_java_identity_cannot_be_empty(self):
         lane,routes,report=self.effective()

@@ -167,17 +167,19 @@ class ClickGuiTest {
         val output = System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let { Path.of(it, "mc${NativeIdentity.TARGET}") }
         output?.let { Files.createDirectories(it) }
         for (help in listOf(GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.MOVING_CHAINS_HELP)) {
-            assertEquals(help, hit(GuiPage.BLINKWARP, values, help))
+            val scroll = SettingsPane(GuiPage.BLINKWARP, availableActions(GuiPage.BLINKWARP, values)).reveal(help, 0)
+            val visibleFrame = frame.copy(scroll = scroll)
+            assertEquals(help, actionAt(GuiPage.BLINKWARP, values, help.bounds.x + 1.0, help.bounds.y + 1.0 - scroll, scroll = scroll))
             assertFalse(help in availableActions(GuiPage.GENERAL, values))
             val x = (help.bounds.right + 16) * 2
-            val y = (help.bounds.y + (if (help == GuiAction.MOVING_CHAINS_HELP) -18 else 5)) * 2
-            ClickGuiRaster.paint(image, frame)
+            val y = (help.bounds.y - scroll + (if (help == GuiAction.MOVING_CHAINS_HELP) -18 else 5)) * 2
+            ClickGuiRaster.paint(image, visibleFrame)
             val withoutTooltip = image.getRGB(x, y)
-            ClickGuiRaster.paint(image, frame.copy(hover = help))
+            ClickGuiRaster.paint(image, visibleFrame.copy(hover = help))
             val withTooltip = image.getRGB(x, y)
             assertNotEquals(withoutTooltip, withTooltip)
             output?.let { ImageIO.write(image, "png", it.resolve("${help.name.lowercase()}.png").toFile()) }
-            ClickGuiRaster.paint(image, frame.copy(focus = help))
+            ClickGuiRaster.paint(image, visibleFrame.copy(focus = help))
             assertEquals(withTooltip, image.getRGB(x, y))
             ClickGuiRaster.paint(image, frame.copy(page = GuiPage.GENERAL, hover = help))
             val general = image.getRGB(x, y)
@@ -203,6 +205,21 @@ class ClickGuiTest {
         System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let {
             val output = Files.createDirectories(Path.of(it, "mc${NativeIdentity.TARGET}"))
             ImageIO.write(image, "png", output.resolve("failed_guess_help.png").toFile())
+        }
+        image.flush()
+    }
+
+    @Test fun sneakSubtitleHelpIsReachableOutsideTheScrollingPane() {
+        val help = GuiAction.NSD_HELP
+        assertEquals(help, hit(GuiPage.NO_SNEAK_DELAY, values, help))
+        assertFalse(help in availableActions(GuiPage.BLINKWARP, values))
+        val frame = ClickGuiFrame(GuiPage.NO_SNEAK_DELAY, values, "test")
+        val image = BufferedImage(640, 400, BufferedImage.TYPE_INT_ARGB)
+        ClickGuiRaster.paint(image, frame)
+        val closed = image.getRGB(455, 106)
+        for (opened in listOf(frame.copy(hover = help), frame.copy(focus = help))) {
+            ClickGuiRaster.paint(image, opened)
+            assertNotEquals(closed, image.getRGB(455, 106))
         }
         image.flush()
     }

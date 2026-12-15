@@ -9,28 +9,43 @@ import net.minecraft.world.phys.Vec3
 object SmoothLandings {
     internal var enabled = false
         private set
+    internal var interpolationEnabled = false
+        private set
     private var player: LocalPlayer? = null
     private var settle: LandingCameraSettle? = null
+    private var glide: LandingCameraGlide? = null
 
     internal fun configure(value: Boolean) {
         enabled = value
-        clear()
+        settle = null
+    }
+
+    internal fun configureInterpolation(value: Boolean) {
+        interpolationEnabled = value
+        glide = null
     }
 
     internal fun begin(owner: LocalPlayer, heightOffset: Double) {
-        if (!enabled) return
+        if (!enabled && !interpolationEnabled) return
+        val now = System.nanoTime()
         player = owner
-        settle = LandingCameraSettle(owner.y, heightOffset, System.nanoTime())
+        settle = if (enabled) LandingCameraSettle(owner.y, heightOffset, now) else null
+        glide = if (interpolationEnabled) {
+            val camera = Minecraft.getInstance().gameRenderer.mainCamera()
+            // Relocating the player leaves the last rendered camera intact until alignWithEntity.
+            if (camera.entity() === owner && !camera.isDetached) LandingCameraGlide(camera.position(), now) else null
+        } else null
     }
 
     internal fun clear() {
         player = null
         settle = null
+        glide = null
     }
 
     @JvmStatic
     fun renderPosition(camera: Camera, native: Vec3, partialTick: Float): Vec3 {
-        val current = settle ?: return native
+        if (settle == null && glide == null) return native
         val client = Minecraft.getInstance()
         if (camera !== client.gameRenderer.mainCamera()) return native
         val owner = player
@@ -39,12 +54,28 @@ object SmoothLandings {
             clear()
             return native
         }
-        val offset = current.offset(owner.yo, owner.y, partialTick, System.nanoTime())
-        if (offset == null) {
-            clear()
-            return native
-        }
-        return if (offset == 0.0) native else Vec3(native.x, native.y - offset, native.z)
+        val now = System.nanoTime()
+        val offset = settle?.offset(owner.yo, owner.y, partialTick, now)
+        if (offset == null) settle = null
+        val destination = if (offset == null || offset == 0.0) native else Vec3(native.x, native.y - offset, native.z)
+        val displayed = glide?.position(destination, now)
+        if (displayed != null) return displayed
+        glide = null
+        if (settle == null) player = null
+        return destination
+    }
+}
+
+/** Decay the initial displacement while preserving subsequent native walking and eye motion. */
+internal class LandingCameraGlide(private val origin: Vec3, private val startedAt: Long) {
+    private var displacement: Vec3? = null
+
+    fun position(destination: Vec3, now: Long): Vec3? {
+        val elapsed = now - startedAt
+        if (elapsed !in 0L until 50_000_000L) return null
+        val offset = displacement ?: origin.subtract(destination).also { displacement = it }
+        val remaining = 1.0 - elapsed / 50_000_000.0
+        return destination.add(offset.scale(remaining * remaining))
     }
 }
 

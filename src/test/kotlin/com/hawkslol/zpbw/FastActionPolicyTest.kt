@@ -139,8 +139,21 @@ class FastActionPolicyTest {
             javaClass.classLoader.getResourceAsStream("com/hawkslol/zpbw/ZpbwRuntime.class").use {
                 assertNotNull(it); ClassReader(it).accept(node, 0)
             }
-        }.methods.single { it.name == "deferAction" && it.desc == "(Ljava/lang/String;Ljava/lang/Runnable;)Z" }
-        val instructions = compiled.instructions.toArray()
+        }
+        val entry = compiled.methods.single { it.name == "deferAction" && it.desc == "(Ljava/lang/String;Ljava/lang/Runnable;)Z" }
+        val entryCode = entry.instructions.toArray()
+        val forwarded = entryCode.filterIsInstance<MethodInsnNode>().single { it.name == "deferAction" }
+        assertEquals("(Ljava/lang/String;ZLjava/lang/Runnable;)Z", forwarded.desc)
+        assertTrue(entryCode.any { it.opcode == Opcodes.ICONST_0 }, "Existing public entry must opt out of block wear")
+        assertFalse(entryCode.any { it is MethodInsnNode && it.owner == "java/lang/Runnable" && it.name == "run" })
+        val wearEntry = compiled.methods.single { it.name == "deferAction" && it.desc == forwarded.desc }
+        val wearCode = wearEntry.instructions.toArray()
+        val schedulingForward = wearCode.filterIsInstance<MethodInsnNode>().single { it.name == "deferAction" }
+        assertEquals("(Ljava/lang/String;ZZLjava/lang/Runnable;)Z", schedulingForward.desc)
+        assertTrue(wearCode.any { it.opcode == Opcodes.ICONST_0 }, "Existing entry must opt out of air-bow scheduling")
+        assertFalse(wearCode.any { it is MethodInsnNode && it.owner == "java/lang/Runnable" && it.name == "run" })
+        val implementation = compiled.methods.single { it.name == "deferAction" && it.desc == schedulingForward.desc }
+        val instructions = implementation.instructions.toArray()
         val created = instructions.indexOfFirst { it is TypeInsnNode && it.opcode == Opcodes.NEW && it.desc.endsWith("ZpbwRuntime\$Held\$Action") }
         val retained = instructions.indexOfFirst { it is MethodInsnNode && it.owner.endsWith("/ChainLedger") && it.name == "retain" }
         assertTrue(created >= 0 && retained > created)

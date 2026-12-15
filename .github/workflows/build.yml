@@ -26,17 +26,20 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: gradle
-      - name: Verify and build
+      - name: Verify supported 26.3 and final 26.4
         shell: bash
         run: |
           python -m unittest discover -s tools -p 'test_*.py'
-          python tools/verify_dual_native.py
+          python tools/verify_supported_native.py
       - name: Show native build failure logs
         if: failure()
         shell: python
         run: |
           from pathlib import Path
           for log in sorted(Path('artifacts/build-runs').glob('*/mc*.log')):
+              print(str(log))
+              print(log.read_text(encoding='utf-8', errors='replace')[-16000:])
+          for log in sorted(Path('artifacts/supported-builds').glob('*/mc*.log')):
               print(str(log))
               print(log.read_text(encoding='utf-8', errors='replace')[-16000:])
           import hashlib, json, zipfile

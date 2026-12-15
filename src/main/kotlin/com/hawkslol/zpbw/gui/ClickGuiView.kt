@@ -44,7 +44,8 @@ internal object ClickGuiView {
             HelpText("How many server ticks to wait for an Etherwarp before attempting to resync."),
             HelpText("Allow an extra tick or two beyond your ping. For example, 200 ms is about 4 ticks, so set this to 5 or 6.")
         ),
-        GuiAction.SOUND_ON_FAILED_HELP to listOf(HelpText("Plays your sound even if a Blinkwarp didn't occur.")),
+        GuiAction.NSD_HELP to listOf(HelpText("Minecraft may wait up to one tick (50 ms) before sending sneak input to the server. NoSneakDelay aims to eliminate that delay.")),
+        GuiAction.SOUND_ON_FAILED_HELP to listOf(HelpText("Plays your sound even if a Blinkwarp didn't occur. (Applies when an Etherwarp happens without ZPBW triggering it.)")),
         GuiAction.MOVING_CHAINS_HELP to listOf(
             HelpText("While moving, you can have one Blinkwarp awaiting confirmation at a time. " +
                 "While stationary, you can chain up to your configured maximum.", MovingChainMode.PREFER_NO_LAGBACK.label + ":"),
@@ -97,8 +98,9 @@ internal object ClickGuiView {
             settings(page, values, hover, picker)
             if (focus?.inPane == true && focus != GuiAction.SOUND_SEARCH && focus != GuiAction.COLOR_HEX && !focus.isHelp)
                 outline(focus.bounds, BLUE)
-            for (help in helps) helpBadge(help.bounds, hover == help || focus == help)
+            for (help in helps.filter { it.inPane }) helpBadge(help.bounds, hover == help || focus == help)
         }
+        for (help in helps.filterNot { it.inPane }) helpBadge(help.bounds, hover == help || focus == help)
         if (area.limit > 0) {
             box(area.track.inset(3), LINE, 2)
             box(area.thumb(offset), MUTED, 2)
@@ -106,11 +108,11 @@ internal object ClickGuiView {
         if (page == GuiPage.BLINKWARP) button("Reset to Optimized Defaults", GuiAction.RESET_BLINKWARP, true, hover)
         if (notice != null) text(notice, CONTENT_LEFT, 371, 12, if (warning) WARNING else MUTED)
         button("Copy debug logs", GuiAction.COPY_LOGS, true, hover)
-        if (focus != null && !focus.inPane) outline(focus.bounds, BLUE)
+        if (focus != null && !focus.inPane && !focus.isHelp) outline(focus.bounds, BLUE)
         val help = hover?.takeIf { it in helps } ?: focus?.takeIf { it in helps }
         if (help != null) {
-            val anchor = help.bounds.copy(y = help.bounds.y - offset)
-            if (anchor.bottom > area.clip.y && anchor.y < area.clip.bottom) helpTooltip(anchor, helpMessages.getValue(help))
+            val anchor = if (help.inPane) help.bounds.copy(y = help.bounds.y - offset) else help.bounds
+            if (!help.inPane || (anchor.bottom > area.clip.y && anchor.y < area.clip.bottom)) helpTooltip(anchor, helpMessages.getValue(help))
         }
     }
 
@@ -124,6 +126,8 @@ internal object ClickGuiView {
                     GuiAction.TIMEOUT_DOWN, GuiAction.TIMEOUT_UP, hover)
                 chatSwitch("Smooth Landings (Visual)", "Softens the small vertical camera hop after a Blinkwarp.",
                     GuiAction.SMOOTH_LANDINGS, values.smoothLandings, hover)
+                chatSwitch("Camera Interpolation (Visual)", "Glide the camera to each predicted landing over 50 ms.",
+                    GuiAction.CAMERA_INTERPOLATION, values.cameraInterpolation, hover)
                 centeredLabel("Etherwarps While Moving", CONTENT_LEFT, GuiAction.MOVING_CHAINS.bounds.y + 12, 16, PRIMARY)
                 button(values.movingChains.label, GuiAction.MOVING_CHAINS, true, hover)
                 divider(GuiAction.MOVING_CHAINS.bounds.y + 34)
@@ -438,7 +442,11 @@ internal object ClickGuiView {
         }
         val height = padding * 2 + lines.size * lineHeight
         val x = minOf(anchor.right + 7, 624 - width)
-        val y = if (anchor.y + height <= 357) anchor.y else anchor.y - height - 6
+        val y = when {
+            anchor == GuiAction.NSD_HELP.bounds -> anchor.bottom + 4
+            anchor.y + height <= 357 -> anchor.y
+            else -> anchor.y - height - 6
+        }
         val rect = GuiRect(x, y, width, height)
         box(rect, BLUE, 6)
         box(rect.inset(1), FIELD, 5)

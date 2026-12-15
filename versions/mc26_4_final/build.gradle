@@ -1,0 +1,118 @@
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
+plugins {
+    id 'net.fabricmc.fabric-loom'
+    id 'org.jetbrains.kotlin.jvm'
+}
+group = 'com.hawkslol.zpbw'
+version = '1.0.6'
+base { archivesName = 'zpbw-mc26.4' }
+def product = file('../..').canonicalFile
+def selected = new JsonSlurper().parseText(providers.exec {
+    commandLine 'python', '-B', file('source_routes.py')
+}.standardOutput.asText.get())
+def owned = selected.values().collect { new File(product, it.path).canonicalFile }.toSet()
+def roots = ['src/main', 'src/common26_3_26_4', 'src/native26_3', 'src/native26_4', 'src/native26_4_rc1', 'src/native26_4_final']
+sourceSets.main {
+    java.setSrcDirs(roots.collect { new File(product, it + '/java') })
+    java.include { it.directory || owned.contains(it.file.canonicalFile) }
+    resources.setSrcDirs([new File(product, 'src/main/resources')])
+}
+kotlin.sourceSets.main.kotlin {
+    setSrcDirs(roots.collectMany { [new File(product, it + '/kotlin'), new File(product, it + '/java')] })
+    include { it.directory || owned.contains(it.file.canonicalFile) }
+}
+sourceSets.test {
+    java.setSrcDirs([])
+    resources.setSrcDirs([new File(product, 'src/test/resources')])
+}
+kotlin.sourceSets.test.kotlin {
+    setSrcDirs([new File(product,'src/test/kotlin'),new File(product,'src/native26_3Test/kotlin'),
+                new File(product,'src/native26_4_finalTest/kotlin')])
+    exclude '**/AuthoritativeMotionContractTest.kt', '**/Released263ServerContractTest.kt'
+}
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.169.1+26.4'
+    implementation 'net.fabricmc:fabric-language-kotlin:1.13.13+kotlin.2.4.10'
+    testImplementation 'org.jetbrains.kotlin:kotlin-test'
+}
+dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
+
+kotlin { jvmToolchain(25) }
+tasks.withType(JavaCompile).configureEach { options.release = 25 }
+tasks.named('compileKotlin') { compilerOptions.moduleName.set('zpbw') }
+def report = layout.buildDirectory.file('reports/native/effective-sources.json')
+tasks.register('effectiveSources') {
+    inputs.files(selected.values().collect { new File(product,it.path) })
+    inputs.property('routes', JsonOutput.toJson(selected))
+    outputs.file(report)
+    doLast {
+        def result = selected.collectEntries { logical, row ->
+            [(logical): [path:new File(product,row.path).canonicalPath, sha256:row.sha256, owner:row.owner]]
+        }
+        report.get().asFile.parentFile.mkdirs()
+        report.get().asFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([target:'26.4',sources:result]))
+    }
+}
+processResources {
+    inputs.property('version',project.version)
+    filesMatching('fabric.mod.json') {
+        expand(version:project.version, minecraft_version:'=26.4',loader_version:'0.20.1',
+               fabric_api_version:'0.169.1+26.4',fabric_kotlin_version:'1.13.13+kotlin.2.4.10')
+    }
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+tasks.withType(Jar).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+jar { from(new File(product,'LICENSE')) }
+
+// Preserve each selected source's real owner path instead of combining overlapping
+// Java/Kotlin source directories into a duplicate-filled conventional source archive.
+def sourceArchive = tasks.register('sourcesJar', Jar) {
+    archiveClassifier = 'sources'
+    from(product) {
+        selected.values().each { include it.path }
+        include 'LICENSE'
+    }
+}
+tasks.named('assemble') { dependsOn sourceArchive }
+test {
+    dependsOn 'effectiveSources'
+    workingDir product
+    useJUnitPlatform()
+    maxHeapSize = '1G'
+    systemProperty 'zpbw.nativeTarget','26.4'
+    systemProperty 'zpbw.productRoot',product.path
+    systemProperty 'zpbw.effectiveSources',report.get().asFile.path
+}
+tasks.register('resolvedInputs') {
+    doLast {
+        def configurationsReport = [:]
+        ['compileClasspath','runtimeClasspath','testCompileClasspath','testRuntimeClasspath'].each { name ->
+            configurationsReport[name] = configurations.getByName(name).incoming.artifacts.artifacts.collect {
+                [module:it.id.componentIdentifier.displayName, path:it.file.canonicalPath]
+            }
+        }
+        file('build').mkdirs()
+        file('build/resolved-inputs.json').text=JsonOutput.toJson(configurationsReport)
+    }
+}
+def verifyInputs = tasks.register('verifyFinalInputs', Exec) {
+    dependsOn 'resolvedInputs'
+    commandLine 'python','-B',file('verify_inputs.py')
+}
+tasks.matching { it.name in ['compileKotlin','compileJava','compileTestKotlin','compileTestJava','jar','test'] }.configureEach {
+    dependsOn verifyInputs
+}
+
+def verifyProduct = tasks.register('verifyFinalProduct', Exec) {
+    dependsOn 'jar', verifyInputs
+    commandLine 'python','-B',file('verify_product.py'),tasks.named('jar').get().archiveFile.get().asFile
+}
+tasks.named('check') { dependsOn verifyProduct }

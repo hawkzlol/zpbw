@@ -40,7 +40,12 @@ class EtherwarpPrecisionTest {
         val eye=1.2699999809265137;val yaw=104.67719f;val pitch=18.110376f
         val start=feet.add(0.0,eye,0.0)
         val old=w.caster().trace(start,start.add(Vec3.directionFromRotation(pitch,yaw).scale(61.0)))
-        assertEquals(BlockPos(-3,0,4),old.pos, "Both released native sine tables reproduce the old one-block error")
+        val nativeControl = when (NativeTestTarget.configured()) {
+            NativeTestTarget.MC26_2, NativeTestTarget.MC26_3 -> BlockPos(-3,0,4)
+            // 26.4's native direction uses the new double-argument Mth trig methods.
+            NativeTestTarget.PRE2, NativeTestTarget.RC1, NativeTestTarget.MC26_4 -> BlockPos(-2,0,4)
+        }
+        assertEquals(nativeControl,old.pos, "Version-specific native direction control")
         assertEquals(BlockPos(-2,0,4),w.trace(feet,yaw,pitch,eye).pos)
     }
 

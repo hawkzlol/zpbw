@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6 — 2026-12-15
+
+- Added Minecraft **26.4** support, kept **26.3**, and dropped **26.2** support.
+- Improved queued Etherwarps, block interactions and bow recovery during lag.
+- Reduced movement resets when AutoStep changes on flat ground.
+
+**Known issue.** With the AutoStep Talisman enabled, releasing sneak immediately after a Blinkwarp may cause lagback.
+
 ## 1.0.5 — 2026-11-29
 
 - **Etherwarps While Moving** lets you choose how moving warps chain. **Prefer No Lagback**, the optimized default, waits for the previous landing. **Prefer Maximum Etherwarps** allows overlap up to your chain maximum. Stationary chains use your configured maximum in either mode.

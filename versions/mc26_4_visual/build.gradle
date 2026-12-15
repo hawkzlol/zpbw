@@ -1,0 +1,82 @@
+plugins { id 'net.fabricmc.fabric-loom' }
+
+group = 'com.hawkslol.zpbw.visualpreview'
+version = '1.0.6-pre.2'
+base { archivesName = 'zpbw-visual-preview-mc26.4-pre-2' }
+
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4-pre-2'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.167.1+26.4'
+}
+dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
+java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
+tasks.withType(JavaCompile).configureEach { options.release = 25 }
+
+def controls = file('verify_visual.py')
+def sources = tasks.register('verifyVisualSources', Exec) {
+    doFirst {
+        def declared = fileTree('src/main/java').files
+        if (sourceSets.main.allJava.files != declared || tasks.named('compileJava').get().source.files != declared ||
+                sourceSets.main.resources.files != [file('src/main/resources/fabric.mod.json')].toSet() ||
+                !sourceSets.test.allSource.files.isEmpty()) {
+            throw new GradleException('Resolved Java/resource inputs differ from the standalone visual source tree')
+        }
+    }
+    commandLine 'python', '-B', controls, 'sources'
+}
+def game = tasks.register('verifyVisualGame', Exec) {
+    doFirst {
+        def cache = file('.gradle/loom-cache/minecraftMaven').canonicalFile.toPath()
+        def markers = ['net/minecraft/client/Minecraft.class', 'net/minecraft/client/player/LocalPlayer.class',
+                       'net/minecraft/client/multiplayer/ClientPacketListener.class', 'net/minecraft/network/Connection.class',
+                       'com/mojang/blaze3d/platform/InputConstants.class']
+        def contents = [:]
+        def selected = ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].collect { name ->
+            def config = configurations.getByName(name)
+            def resolved = [] as Set
+            def games = []
+            config.incoming.artifacts.artifacts.each { entry ->
+                def id = entry.id.componentIdentifier
+                def f = entry.file.canonicalFile
+                if (!(id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) || !resolved.add(f))
+                    throw new GradleException("Non-module or duplicate input on $name: $f")
+                if (id.group == 'net.minecraft') {
+                    if (id.version != '26.4-pre-2' || !f.toPath().startsWith(cache))
+                        throw new GradleException("Foreign Minecraft input on $name: $f")
+                    games << f
+                } else if (f.toPath().startsWith(projectDir.parentFile.canonicalFile.toPath())) {
+                    throw new GradleException("Foreign project input on $name: $f")
+                }
+                if (!contents.containsKey(f))
+                    contents[f] = new java.util.zip.ZipFile(f).withCloseable { z -> markers.findAll { z.getEntry(it) != null } }
+            }
+            if (resolved != config.files.collect { it.canonicalFile }.toSet() || games.size() != 1)
+                throw new GradleException("Incomplete or ambiguous game classpath: $name")
+            markers.each { marker ->
+                if (resolved.findAll { contents[it].contains(marker) } != games.toSet())
+                    throw new GradleException("Multiple or missing owners of $marker on $name")
+            }
+            games.first()
+        }.toSet()
+        if (selected.size() != 1) throw new GradleException('Visual client classpaths disagree on game archive')
+        commandLine 'python', '-B', controls, 'game', selected.first()
+    }
+}
+tasks.named('compileJava') { dependsOn sources, game }
+tasks.named('processResources') {
+    dependsOn sources
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+tasks.withType(Jar).configureEach {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+tasks.named('jar') { from(file('../../LICENSE')) }
+def jarCheck = tasks.register('verifyVisualJar', Exec) {
+    dependsOn tasks.named('jar')
+    doFirst { commandLine 'python', '-B', controls, 'jar', tasks.named('jar').get().archiveFile.get().asFile }
+}
+tasks.named('check') { dependsOn jarCheck }

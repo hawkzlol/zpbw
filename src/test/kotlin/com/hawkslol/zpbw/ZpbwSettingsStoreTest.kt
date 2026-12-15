@@ -11,6 +11,16 @@ import java.security.MessageDigest
 import kotlin.test.*
 
 class ZpbwSettingsStoreTest {
+    @Test fun cameraInterpolationIsOptInAndPersistsIndependentlyOfSmoothLandings() {
+        val store = ZpbwSettingsStore(Files.createTempDirectory("zpbw-camera-options"))
+        Files.writeString(store.path, """{"smoothLandings":true}""")
+        assertFalse(store.load().cameraInterpolation)
+        for (smooth in listOf(true, false)) {
+            store.saveStrict(store.load().copy(smoothLandings = smooth, cameraInterpolation = true))
+            assertEquals(smooth, store.load().smoothLandings)
+            assertTrue(store.load().cameraInterpolation)
+        }
+    }
     @Test fun legacyChainChoicesMapToTheTwoPreferencesAndRetiredTogglesArePruned() {
         val inputs = mapOf("wait_for_landing" to MovingChainMode.PREFER_NO_LAGBACK,
             "off" to MovingChainMode.PREFER_MAXIMUM, "native_contact" to MovingChainMode.PREFER_MAXIMUM,

@@ -47,8 +47,10 @@ internal enum class GuiAction(val bounds: GuiRect) {
     TIMEOUT_DOWN(GuiRect(519, 188, 24, 24)),
     TIMEOUT_UP(GuiRect(600, 188, 24, 24)),
     SMOOTH_LANDINGS(GuiRect(578, 232, 46, 20)),
-    MOVING_CHAINS(GuiRect(408, 274, 216, 24)),
-    MOVING_CHAINS_HELP(GuiRect(348, 278, 16, 16)),
+    CAMERA_INTERPOLATION(GuiRect(578, 276, 46, 20)),
+    NSD_HELP(GuiRect(423, 70, 16, 16)),
+    MOVING_CHAINS(GuiRect(408, 318, 216, 24)),
+    MOVING_CHAINS_HELP(GuiRect(348, 322, 16, 16)),
     REDUCE_CHAT(GuiRect(578, 94, 46, 20)),
     DISABLE_CHAT(GuiRect(578, 138, 46, 20)),
     RESTRICT_LOCATIONS(GuiRect(578, 182, 46, 20)),
@@ -100,9 +102,9 @@ internal enum class GuiAction(val bounds: GuiRect) {
     CLOSE(GuiRect(601, 5, 30, 28));
 
     val isHelp get() = this == CHAIN_HELP || this == TIMEOUT_HELP || this == SOUND_ON_FAILED_HELP ||
-        this == MOVING_CHAINS_HELP
+        this == MOVING_CHAINS_HELP || this == NSD_HELP
     val inPane get() = when (this) {
-        OVERLAY, BLINKWARP, NO_SNEAK_DELAY, SOUND, GENERAL, RESET_BLINKWARP, COPY_LOGS, CLOSE -> false
+        OVERLAY, BLINKWARP, NO_SNEAK_DELAY, SOUND, GENERAL, NSD_HELP, RESET_BLINKWARP, COPY_LOGS, CLOSE -> false
         else -> true
     }
 }
@@ -112,7 +114,8 @@ internal data class ClickGuiValues(
     val reducedChatLogs: Boolean = false, val disableChatLogs: Boolean = false,
     val disableInRestrictedLocations: Boolean = true, val overlay: EtherwarpOptions = EtherwarpOptions(),
     val smoothLandings: Boolean = false, val outboundPrediction: Boolean = true,
-    val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK
+    val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK,
+    val cameraInterpolation: Boolean = false
 )
 
 internal enum class OverlayColor(val action: GuiAction, val label: String, val read: (EtherwarpOptions) -> Int) {
@@ -156,6 +159,7 @@ internal fun availableActions(page: GuiPage, values: ClickGuiValues, picker: Gui
     add(GuiAction.SOUND)
     add(GuiAction.GENERAL)
     if (page == GuiPage.BLINKWARP || page == GuiPage.NO_SNEAK_DELAY) add(GuiAction.TOGGLE)
+    if (page == GuiPage.NO_SNEAK_DELAY) add(GuiAction.NSD_HELP)
     if (page == GuiPage.BLINKWARP) {
         add(GuiAction.CHAIN_HELP)
         if (values.chainMax > 1) add(GuiAction.CHAIN_DOWN)
@@ -164,6 +168,7 @@ internal fun availableActions(page: GuiPage, values: ClickGuiValues, picker: Gui
         if (values.timeoutTicks > 2) add(GuiAction.TIMEOUT_DOWN)
         if (values.timeoutTicks < 20) add(GuiAction.TIMEOUT_UP)
         add(GuiAction.SMOOTH_LANDINGS)
+        add(GuiAction.CAMERA_INTERPOLATION)
         add(GuiAction.MOVING_CHAINS)
         add(GuiAction.MOVING_CHAINS_HELP)
         add(GuiAction.RESET_BLINKWARP)

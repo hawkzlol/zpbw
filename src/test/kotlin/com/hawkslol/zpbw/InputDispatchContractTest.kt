@@ -19,7 +19,7 @@ class InputDispatchContractTest {
         assertTrue(dispatch.indexOf("next.warp && positionReportPending()") < dispatch.indexOf("waitingInputs.removeFirst()"))
         val click = runtime.substringAfter("fun deferUseClick()").substringBefore("fun deferredUseInput()")
         assertContains(click, "val positionPending = warpClick && positionReportPending()")
-        assertContains(click, "if (warpClick && !positionPending")
+        assertContains(click, "if (warpClick && retainedBowOwner == null && !capturingQueuedUseCredit && !positionPending")
         val sent = runtime.substringAfter("fun afterSend(").substringBefore("fun sourceTick(")
         assertContains(sent, "transmittedPosition.movementRequested(packet.hasPosition())")
         assertFalse(sent.contains("dispatchWaitingInput()"), "Position delegate return cannot reenter a queued native click")
@@ -76,14 +76,17 @@ class InputDispatchContractTest {
             .instructions.toArray().filterIsInstance<MethodInsnNode>()
         val physics=calls.indexOfFirst { it.owner==node.superName && it.name=="tick" }
         assertTrue(physics>=0)
-        if (EffectiveSources.nativeTarget == "26.2") {
-            val movement=calls.indexOfFirst { it.name=="sendPosition" }
-            assertTrue(movement>physics)
-        } else {
-            assertFalse(calls.any { it.name=="sendPosition" })
-            val phase=node.methods.single { it.name=="sendChanges" && it.desc=="()V" }
-                .instructions.toArray().filterIsInstance<MethodInsnNode>()
-            assertTrue(phase.any { it.name=="sendPosition" })
+        when (EffectiveSources.productContract) {
+            StableProductContract.MC26_2 -> {
+                val movement=calls.indexOfFirst { it.name=="sendPosition" }
+                assertTrue(movement>physics)
+            }
+            StableProductContract.MC26_3 -> {
+                assertFalse(calls.any { it.name=="sendPosition" })
+                val phase=node.methods.single { it.name=="sendChanges" && it.desc=="()V" }
+                    .instructions.toArray().filterIsInstance<MethodInsnNode>()
+                assertTrue(phase.any { it.name=="sendPosition" })
+            }
         }
         val frame=runtime.substringAfter("fun beginQueuedPhysicsTick(").substringBefore("fun beforeGenuine(")
         assertContains(frame,"player.yRot = aim.first; player.xRot = aim.second")
@@ -92,7 +95,7 @@ class InputDispatchContractTest {
         val mixin=Files.readString(EffectiveSources.path("src/main/java/com/hawkslol/zpbw/mixin/ZpbwSourceTickMixin.java"))
         assertContains(mixin,"@WrapMethod(method = \"tick\")")
         assertContains(mixin,"finally { ZpbwRuntime.finishQueuedPhysicsTick")
-        if (EffectiveSources.nativeTarget == "26.3") assertContains(mixin,"@WrapMethod(method = \"sendChanges\")")
+        if (EffectiveSources.productContract == StableProductContract.MC26_3) assertContains(mixin,"@WrapMethod(method = \"sendChanges\")")
     }
     @Test fun openingGuiCancelsWaitingWorldClicksWithoutRequiringKeybindHandling() {
         val tick=runtime.substringAfter("fun tick() {").substringBefore("fun takeQueuedUse()")

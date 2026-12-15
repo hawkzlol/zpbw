@@ -27,9 +27,11 @@ class NsdNativeContractTest {
         val localTick = player.methods.single { it.name == "tick" && it.desc == "()V" }.instructions.toArray()
         val physics = localTick.indexOfFirst { it is MethodInsnNode && it.name == "tick" && it.owner == player.superName }
         assertTrue(physics >= 0)
-        val sending = if (EffectiveSources.nativeTarget == "26.2") localTick
-            else player.methods.single { it.name == "sendChanges" && it.desc == "()V" }.instructions.toArray()
-        if (EffectiveSources.nativeTarget == "26.3") {
+        val sending = when (EffectiveSources.productContract) {
+            StableProductContract.MC26_2 -> localTick
+            StableProductContract.MC26_3 -> player.methods.single { it.name == "sendChanges" && it.desc == "()V" }.instructions.toArray()
+        }
+        if (EffectiveSources.productContract == StableProductContract.MC26_3) {
             val sendChanges = tick.indexOfFirst { it is MethodInsnNode && it.name == "sendChanges" }
             assertTrue(sendChanges > entities && sendChanges < tickEnd)
             assertFalse(localTick.any { it is MethodInsnNode && it.name == "sendPosition" })
@@ -39,7 +41,7 @@ class NsdNativeContractTest {
         val cache = sending.indexOfFirst { it is FieldInsnNode && it.opcode == Opcodes.PUTFIELD && it.name == "lastSentInput" }
         val position = sending.indexOfFirst { it is MethodInsnNode && it.name == "sendPosition" }
         assertTrue(input >= 0 && nativeSend > input && cache > nativeSend && position > cache)
-        if (EffectiveSources.nativeTarget == "26.2") assertTrue(input > physics)
+        if (EffectiveSources.productContract == StableProductContract.MC26_2) assertTrue(input > physics)
         val sample = player.methods.single { it.name == "aiStep" }.instructions.toArray()
         val oldShift = sample.indexOfFirst { it is MethodInsnNode && it.name == "isShiftKeyDown" }
         val currentKeys = sample.indexOfFirst { it is MethodInsnNode && it.owner.endsWith("/ClientInput") && it.name == "tick" }

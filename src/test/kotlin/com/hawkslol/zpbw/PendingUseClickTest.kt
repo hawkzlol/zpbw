@@ -16,7 +16,7 @@ class PendingUseClickTest {
         val hook=Files.readString(EffectiveSources.path("src/main/java/com/hawkslol/zpbw/mixin/ZpbwEntityClickMixin.java"))
         assertContains(hook,"method=\"startUseItem\",at=@At(\"HEAD\"),cancellable=true")
         assertContains(hook,"ZpbwRuntime.deferUseClick()) ci.cancel()")
-        assertContains(click,"deferAction(if (warpClick) \"warp_click\" else \"use_click\")")
+        assertContains(click,"deferAction(if (warpClick) \"warp_click\" else \"use_click\", allowBlockToolWear, airBow)")
         assertEquals(1,Regex("`zpbw\\\$startUseItem`\\(\\)").findAll(click).count())
         assertFalse(click.contains("player.swing(")); assertFalse(click.contains("InteractionResult.SUCCESS"))
     }
@@ -44,7 +44,7 @@ class PendingUseClickTest {
     }
     @Test fun bothStacksBlockStateReachAndScreenAreRevalidatedBeforeReplay() {
         for (guard in listOf("mc.gui.screen() != null","mc.gameMode !== game","player.isHandsBusy","game.isDestroying",
-            "ItemStack.isSameItemSameComponents(main, player.mainHandItem)",
+            "QueuedBlockToolContext.matches(allowBlockToolWear, main, player.mainHandItem)",
             "ItemStack.isSameItemSameComponents(off, player.offhandItem)",
             "player.isWithinBlockInteractionRange(block.blockPos, 0.0)","level.getBlockState(block.blockPos) != state"))
             assertContains(click,guard)
@@ -63,9 +63,9 @@ class PendingUseClickTest {
     }
     @Test fun validArmedBlockClicksReachTheSameFiveWarpItemUsePath() {
         assertFalse(click.contains("(block == null || routed)"), "A valid close block click must not occupy the action journal before its Etherwarp use")
-        assertContains(click,"if (warpClick && !positionPending && !waitForMovingLanding(player) && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false")
+        assertContains(click,"if (warpClick && retainedBowOwner == null && !capturingQueuedUseCredit && !positionPending && !waitForMovingLanding(player) && recoveryBarrier == null && !recoveryResumePending && chain.canAdd && waitingInputs.isEmpty() && !inputDispatchedThisTick && !recoveryBoundaryPending()) return false")
         assertContains(click,"chain.tail?.value?.target")
-        assertTrue(click.indexOf("if (warpClick && !positionPending") < click.indexOf("val queued = deferAction("))
+        assertTrue(click.indexOf("if (warpClick && retainedBowOwner == null && !capturingQueuedUseCredit && !positionPending") < click.indexOf("val queued = deferAction("))
         assertContains(runtime,"if (mode == Mode.REPLAY && (positionPending || !chain.canAdd))")
         val route = runtime.substringAfter("fun redirectShovelBlockUse(").substringBefore("fun beforeUse(")
         assertContains(route, "(chain.count > 0 || sneaking) && EtherwarpPredictor.qualifiesForBlockUse")

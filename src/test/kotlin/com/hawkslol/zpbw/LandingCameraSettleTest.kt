@@ -1,11 +1,25 @@
 package com.hawkslol.zpbw
 
 import com.hawkslol.zpbw.visual.LandingCameraSettle
+import com.hawkslol.zpbw.visual.LandingCameraGlide
+import net.minecraft.world.phys.Vec3
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class LandingCameraSettleTest {
+    @Test fun cameraGlidesFromTheDisplayedPoseAndFollowsFreshMotion() {
+        val origin = Vec3(2.0, 5.0, -8.0)
+        val target = Vec3(18.0, 1.0, 4.0)
+        val glide = LandingCameraGlide(origin, 0)
+        assertEquals(origin, glide.position(target, 0))
+        val halfway = target.add(origin.subtract(target).scale(0.25))
+        assertEquals(halfway.add(1.0, 0.5, 0.0), glide.position(target.add(1.0, 0.5, 0.0), 25_000_000))
+        assertNull(glide.position(target, 50_000_000))
+        assertNull(LandingCameraGlide(origin, 0).position(target, 90_000_000))
+        val successor = LandingCameraGlide(halfway, 25_000_000)
+        assertEquals(halfway, successor.position(Vec3.ZERO, 25_000_000))
+    }
     private val settle = LandingCameraSettle(arrivalY = 160.05, heightOffset = 0.05, startedAt = 0)
 
     @Test fun firstDestinationAndInterpolatedLandingFramesRenderAtFloorEyeHeight() {

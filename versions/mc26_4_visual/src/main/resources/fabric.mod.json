@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "zpbw_visual_preview",
+  "version": "1.0.6-pre.2",
+  "name": "ZPBW Visual Preview",
+  "description": "Preview the landing block for your held Etherwarp item. Open /zpbwvisual to change the outline.",
+  "environment": "client",
+  "license": "MIT",
+  "authors": ["hawkslol"],
+  "entrypoints": {
+    "client": ["com.hawkslol.zpbw.visualpreview.VisualPreviewClient"]
+  },
+  "depends": {
+    "minecraft": "=26.4-pre.2",
+    "java": ">=25",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": ">=0.167.1+26.4"
+  }
+}
