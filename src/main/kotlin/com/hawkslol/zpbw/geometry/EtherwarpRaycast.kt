@@ -34,6 +34,10 @@ class EtherwarpRaycast(private val level: BlockGetter, private val chunk: (Int, 
             return Vec3(-sin(y) * horizontal, -sin(p), cos(y) * horizontal)
         }
 
+        /** Air is structural. Only the non-air blocks the native prediction ray skips are editable. */
+        internal fun bundled(block: Block) = block !is AirBlock &&
+            etherwarpBlockFlags[Block.getId(block.defaultBlockState())] and PASSABLE != 0
+
         private val etherwarpBlockFlags: IntArray by lazy {
             IntArray(Block.BLOCK_STATE_REGISTRY.size()).apply {
                 Block.BLOCK_STATE_REGISTRY.forEach { state ->
@@ -84,7 +88,8 @@ class EtherwarpRaycast(private val level: BlockGetter, private val chunk: (Int, 
         if (current == cell.stateId) null else cell to current
     }
 
-    fun trace(start: Vec3, end: Vec3, capture: Boolean = false, detailed: Boolean = true): Result {
+    fun trace(start: Vec3, end: Vec3, capture: Boolean = false, detailed: Boolean = true,
+              exclusions: BlockExclusions = BlockExclusions.DEFAULT): Result {
         val path = if (detailed) ArrayList<String>() else null
         val cells = if (capture) ArrayList<Cell>() else null
         fun finish(ok: Boolean, pos: BlockPos?, y: Int?, reason: String, detail: String = ""): Result =
@@ -123,7 +128,11 @@ class EtherwarpRaycast(private val level: BlockGetter, private val chunk: (Int, 
             cells?.add(Cell(pos, Block.getId(state)))
             val flags = flags(state)
             path?.add("$x,$y,$z:${Block.getId(state)}:$flags")
-            if (flags and PASSABLE == 0) {
+            // User exclusions stop at the first solid hit. Never see through a wall or
+            // change the separate rules for the space occupied by the player.
+            val solid = flags and PASSABLE == 0
+            if (solid && exclusions.excludes(state.block)) return finish(false, null, null, "excluded")
+            if (solid || (!state.isAir && exclusions.allowsBundled(state.block))) {
                 val top = state.getCollisionShape(level, pos).max(Direction.Axis.Y)
                 val baseY = pos.y + max(1, ceil(top).toInt())
                 val feet = view.getBlockState(BlockPos(x, baseY, z))

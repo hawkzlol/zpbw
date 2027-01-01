@@ -1,8 +1,11 @@
 package com.hawkslol.zpbw
 
 import com.google.gson.Gson
+import com.hawkslol.zpbw.gui.*
+import com.hawkslol.zpbw.nativebridge.NativeIdentity
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,6 +39,36 @@ class UpdateCheckerTest {
         val checker = UpdateChecker(local,target) { response }
         checker.start()
         return await(checker)
+    }
+
+    @Test fun generalRefreshesWhenSingleCheckFinishesInEitherQuietMode() {
+        for (reduced in listOf(false, true)) {
+            val releaseReady = CountDownLatch(1)
+            val requests = AtomicInteger()
+            val checker = UpdateChecker("1.0.7", NativeIdentity.TARGET) {
+                requests.incrementAndGet()
+                check(releaseReady.await(5, TimeUnit.SECONDS))
+                release("v1.0.8")
+            }
+            fun frame() = ClickGuiFrame(GuiPage.GENERAL,
+                ClickGuiValues(true, false, 3, 20, reducedChatLogs = reduced, disableChatLogs = !reduced,
+                    updateResult = checker.snapshot()), "1.0.7")
+            ClickGuiSurface(640, 400, ByteBuffer.allocateDirect(640 * 400 * 4)).use { surface ->
+                checker.start()
+                val pending = frame()
+                assertEquals("Checking for updates…", ClickGuiView.updateLabel(pending.values.updateResult))
+                surface.update(pending) { _, _ -> }
+                releaseReady.countDown()
+                assertEquals(UpdateCheckStatus.AVAILABLE, await(checker).status)
+                val available = frame()
+                assertEquals("Update available · v1.0.8", ClickGuiView.updateLabel(available.values.updateResult))
+                var uploads = 0
+                surface.update(available) { _, _ -> uploads++ }
+                assertTrue(uploads > 0)
+                surface.update(frame()) { _, _ -> error("Repeated an unchanged frame") }
+                assertEquals(1, requests.get())
+            }
+        }
     }
 
     @Test fun oneLookupEvenForConcurrentStartsAndReconnects() {

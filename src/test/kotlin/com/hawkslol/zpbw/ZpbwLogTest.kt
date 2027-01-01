@@ -6,6 +6,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ZpbwLogTest {
+    @Test fun pausingCaptureSkipsFormattingAndCountersButKeepsEarlierHistory() {
+        val log = ZpbwLog()
+        log.record("PREPARED generation=1")
+        log.enabled = false
+        log.record("MISMATCH generation=2")
+        log.record("TOKEN ignored")
+        log.recordIfEnabled { error("Disabled logging formatted a packet") }
+        assertEquals(0L, log.dropped.get())
+        val paused = log.snapshot()
+        assertContains(paused, "Events: 1;")
+        assertContains(paused, "PREPARED generation=1")
+        assertFalse(paused.contains("MISMATCH"))
+        log.enabled = true
+        log.recordIfEnabled { "NETTY_ADMITTED Pos" }
+        assertContains(log.snapshot(), "NETTY_ADMITTED:Pos=1")
+    }
+
     @Test fun realNativeOccurrencePrefixesPreservePacketKindCounters() {
         val log=ZpbwLog()
         log.record("NETTY_ADMITTED occurrence=2465 action=null ServerboundClientTickEndPacket")

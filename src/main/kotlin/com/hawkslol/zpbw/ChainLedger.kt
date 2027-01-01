@@ -34,6 +34,14 @@ class ChainLedger<P, T>(private val capacity: Int = 512,
         check(canAdd && packets.isEmpty())
         pending.addLast(Entry(generation, value))
     }
+    /** Withdraw an unissued first use only. A dependent use, cut or retained action is already owned. */
+    internal fun withdrawPreparation(generation: Long): Boolean {
+        if (count != 1 || size != 0 || hasConfirmedPrefix || nativeFallback || handling) return false
+        val entry = pending.first()
+        if (entry.generation != generation || entry.cut) return false
+        pending.removeFirst()
+        return true
+    }
     fun cut(generation: Long) {
         val entry = tail ?: error("no source use")
         check(entry.generation == generation && !entry.cut && !handling)

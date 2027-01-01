@@ -68,7 +68,10 @@ internal object EtherwarpAudio {
         return start(key, options)
     }
 
-    fun effectiveSoundId(id: String) = availableSound(id)?.toString() ?: EtherwarpOptions.DEFAULT_SOUND
+    // A missing resource never changes the saved preference. Resolve against the live sound set.
+    private fun resolve(id: String) = availableSound(id) ?: availableSound(EtherwarpOptions.DEFAULT_SOUND)
+
+    fun effectiveSoundId(id: String): String? = resolve(id)?.toString()
 
     private fun isVanillaSound(id: Identifier) =
         id.namespace == "minecraft" && BuiltInRegistries.SOUND_EVENT.containsKey(id)
@@ -77,7 +80,7 @@ internal object EtherwarpAudio {
         ?.takeIf { isVanillaSound(it) && it in Minecraft.getInstance().soundManager.availableSounds }
 
     private fun play(options: EtherwarpOptions): Boolean {
-        val key = availableSound(options.soundId) ?: availableSound(EtherwarpOptions.DEFAULT_SOUND) ?: return false
+        val key = resolve(options.soundId) ?: return false
         return options.soundVolume == 0f || start(key, options) != null
     }
 

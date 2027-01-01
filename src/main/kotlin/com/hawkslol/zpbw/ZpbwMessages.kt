@@ -73,12 +73,17 @@ object ZpbwMessages {
         .withStyle(ChatFormatting.GREEN))
     fun clipboardFallback() = error("Could not copy ZPBW logs. Check clipboard access and try again. Pasted logs to console instead.")
     internal fun exportedLogs(result: LogExportResult): Component {
-        val message = if (result.copied) copiedLogs() else clipboardFallback()
-        result.file?.let { file ->
-            message.append(" ").append(Component.literal("[Open report]").withStyle(ChatFormatting.AQUA, ChatFormatting.UNDERLINE)
-                .withStyle { it.withClickEvent(ClickEvent.OpenFile(file)) })
+        val message = when {
+            !result.copied -> clipboardFallback()
+            result.file == null -> plain("Copied ZPBW logs to clipboard.")
+            else -> copiedLogs()
         }
-        return message
+        val file = result.file ?: return message.append(
+            Component.literal(" Couldn’t update ${ClipboardReport.RELATIVE_PATH}. Any existing file is out of date.")
+                .withStyle(ChatFormatting.YELLOW))
+        return message.append(Component.literal(" Saved to ${ClipboardReport.RELATIVE_PATH}. ").withStyle(ChatFormatting.GRAY))
+            .append(Component.literal("[Open report]").withStyle(ChatFormatting.AQUA, ChatFormatting.UNDERLINE)
+                .withStyle { it.withClickEvent(ClickEvent.OpenFile(file)) })
     }
     fun updateAvailable(installed: String, available: String, url: String, nativeTarget: String = NativeIdentity.TARGET,
                         prerelease: Boolean = false,

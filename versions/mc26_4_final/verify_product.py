@@ -11,7 +11,8 @@ from verify_dual_native import compiled_native_target, relative_name, PRIVATE_PR
 
 def inspect(path):
     lane = Path(__file__).resolve().parent
-    expected = 'zpbw-mc26.4-1.0.6.jar'
+    version = json.loads((ROOT / 'native-targets.json').read_bytes())['productVersion']
+    expected = f'zpbw-mc26.4-{version}.jar'
     if path.name != expected or path.resolve() != path or not path.is_file():
         raise ValueError('Wrong or redirected install artifact')
     selected = routes()
@@ -20,7 +21,7 @@ def inspect(path):
         if len(names) != len(set(names)):
             raise ValueError('Duplicate archive entry')
         descriptor = json.loads(jar.read('fabric.mod.json'))
-        if descriptor['id'] != 'zpbw' or descriptor['version'] != '1.0.6' or descriptor['environment'] != 'client':
+        if descriptor['id'] != 'zpbw' or descriptor['version'] != version or descriptor['environment'] != 'client':
             raise ValueError('Wrong product identity')
         if descriptor['depends'] != {'fabricloader': '>=0.20.1', 'minecraft': '=26.4', 'java': '>=25',
                                     'fabric-api': '>=0.169.1+26.4', 'fabric-language-kotlin': '>=1.13.13+kotlin.2.4.10'}:
@@ -56,6 +57,7 @@ def inspect(path):
             raise ValueError('Wrong compiled native target')
         inventory = {n: __import__('hashlib').sha256(jar.read(n)).hexdigest() for n in sorted(names)}
     receipt = {'status': 'BUILT_UNQUALIFIED', 'artifact': str(path), 'sha256': digest(path), 'bytes': path.stat().st_size,
+               'verifiedInputsSha256': digest(lane / 'build/verified-inputs.json'),
                'entryCount': len(names), 'classCount': len(compiled), 'mixins': registry['client'],
                'descriptor': descriptor, 'entries': inventory, 'sources': selected,
                'qualification': 'Archive inspection only. Runtime proof is separate and tied to this exact hash.'}

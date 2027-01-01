@@ -3,6 +3,7 @@ plugins { id 'base' }
 // Verify the maintained 26.3 and exact 26.4 native lanes independently.
 tasks.register('verifySupportedNative', Exec) {
     workingDir projectDir
+    environment 'GRADLE_USER_HOME', gradle.gradleUserHomeDir.absolutePath
     commandLine 'python', file('tools/verify_supported_native.py')
 }
 tasks.register('test') { dependsOn 'verifySupportedNative' }

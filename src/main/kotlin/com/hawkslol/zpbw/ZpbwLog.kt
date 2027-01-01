@@ -3,6 +3,13 @@ package com.hawkslol.zpbw
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
+/** Keep the UTF-16 budget without splitting a supplementary character at the boundary. */
+internal fun String.reportPrefix(limit: Int): String {
+    if (length <= limit) return this
+    val split = limit > 0 && this[limit - 1].isHighSurrogate() && this[limit].isLowSurrogate()
+    return substring(0, if (split) limit - 1 else limit)
+}
+
 /**
  * Session-only troubleshooting history. Callers supply internal diagnostic events, never chat,
  * account/server identifiers, credentials or arbitrary exception messages. Control stripping is
@@ -12,6 +19,14 @@ import java.util.concurrent.atomic.AtomicLong
  * evidence. All mutations and snapshots share one short lock; there are no files or worker threads.
  */
 class ZpbwLog : AutoCloseable {
+    /** Pausing leaves prior entries available for an explicit local export. */
+    @Volatile @set:Synchronized
+    internal var enabled = true
+
+    internal inline fun recordIfEnabled(message: () -> String) {
+        if (enabled) record(message())
+    }
+
     val dropped = AtomicLong()
     val errors = AtomicLong()
     private val startedAt = Instant.now()
@@ -39,6 +54,7 @@ class ZpbwLog : AutoCloseable {
 
     @Synchronized
     fun record(message: String) {
+        if (!enabled) return
         val clean = sanitize(message)
         val event = clean.substringBefore(' ')
         // Runtime events have stable uppercase names. Do not turn free-form text into a log sink.
@@ -99,6 +115,7 @@ class ZpbwLog : AutoCloseable {
     @Synchronized
     fun snapshot(): String = buildString {
         appendLine("ZPBW session diagnostics")
+        if (!enabled) appendLine("Debug logging is off. Only earlier entries are included.")
         appendLine("Started: $startedAt")
         appendLine("Captured: ${Instant.now()}")
         appendLine("Events: $recorded; details evicted/rejected: ${dropped.get()}; rejected: $rejected; errors: ${errors.get()}")
@@ -138,7 +155,7 @@ class ZpbwLog : AutoCloseable {
     }
 
     private fun contextLine(line: String) = if (line.length <= 160) line else
-        line.take(160) + " [context clipped; logSeq=" + line.substringAfterLast(" logSeq=").trim() + "]\n"
+        line.reportPrefix(160) + " [context clipped; logSeq=" + line.substringAfterLast(" logSeq=").trim() + "]\n"
 
     private inner class Section(private val maximumBytes: Int, private val maximumEntries: Int,
                                 private val primary: Boolean = true, private val wireSection: Boolean = false) {
@@ -163,7 +180,7 @@ class ZpbwLog : AutoCloseable {
     private fun sanitize(message: String): String = buildString {
         // A UTF-16 cap also bounds work and memory for malformed or enormous inputs. Even at the
         // maximum UTF-8 expansion, a line fits in the smallest (16 KiB) section.
-        message.take(MAX_MESSAGE_CHARS).forEach { ch ->
+        message.reportPrefix(MAX_MESSAGE_CHARS).forEach { ch ->
             val category = Character.getType(ch)
             append(if (ch.isISOControl() || category == Character.FORMAT.toInt() ||
                 category == Character.LINE_SEPARATOR.toInt() || category == Character.PARAGRAPH_SEPARATOR.toInt()) ' ' else ch)

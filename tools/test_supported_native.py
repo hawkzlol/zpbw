@@ -20,6 +20,9 @@ class SupportPolicyTest(unittest.TestCase):
         definitions = supported.plan()
         self.assertEqual(list(definitions["targets"]), ["26.3"])
         self.assertEqual(definitions["finalNative"]["minecraft"], "26.4")
+        self.assertNotIn("productVersion", definitions["finalNative"])
+        self.assertEqual("1.0.6-pre.1", definitions["previewVerification"]["productVersion"])
+        self.assertEqual("1.0.6-rc.2", definitions["historicalPreviews"][0]["productVersion"])
         self.assertNotIn("activePreview",definitions)
         self.assertEqual(supported.stable.ACTIVE_TARGETS, ("26.3",))
 
@@ -30,8 +33,13 @@ class SupportPolicyTest(unittest.TestCase):
             lane = root / "versions/mc26_4_final"
             lane.mkdir(parents=True)
             (lane / "verify_product.py").write_text("# fixture")
-            for mutation in ("retired-lane", "wrong-game", "wrong-root", "preview-selection", "wrong-channel", "pin-drift", "missing-retirement"):
+            for mutation in ("retired-lane", "wrong-game", "wrong-root", "preview-selection", "wrong-channel",
+                             "pin-drift", "missing-retirement", "split-version", "missing-version"):
                 changed = copy.deepcopy(definitions)
+                if mutation == "split-version":
+                    changed["finalNative"]["productVersion"] = "1.2.33"
+                if mutation == "missing-version":
+                    del changed["productVersion"]
                 if mutation == "retired-lane":
                     changed["targets"]["26.2"] = {}
                 if mutation == "wrong-game":

@@ -8,7 +8,7 @@ class GuiCategoryMemoryTest {
     @Test fun eachMainCategorySurvivesReopening() {
         val memory=GuiCategoryMemory()
         assertEquals(GuiPage.BLINKWARP,memory.category)
-        for(page in listOf(GuiPage.OVERLAY,GuiPage.BLINKWARP,GuiPage.NO_SNEAK_DELAY,GuiPage.SOUND,GuiPage.GENERAL)) {
+        for(page in listOf(GuiPage.OVERLAY,GuiPage.BLINKWARP,GuiPage.NO_SNEAK_DELAY,GuiPage.SOUND,GuiPage.BLOCKS,GuiPage.GENERAL)) {
             memory.remember(page)
             assertEquals(page,memory.category)
         }

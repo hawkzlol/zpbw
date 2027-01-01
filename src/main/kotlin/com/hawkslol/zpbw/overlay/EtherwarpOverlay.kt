@@ -67,7 +67,8 @@ internal object EtherwarpOverlay {
             previous = Query(level, player, player.tickCount, position, anchor, player.yRot, player.xRot,
                 sneaking, options.showAlways, player.mainHandItem.copy())
             lastResult = EtherwarpPredictor.predictCurrentEtherwarpForRotation(player.yRot, player.xRot, anchor,
-                requireArmed = !options.showAlways, countSkips = false, sneakingOverride = sneaking)
+                requireArmed = !options.showAlways, countSkips = false, sneakingOverride = sneaking,
+                exclusions = ZpbwRuntime.blockExclusions.forOverlay())
         }
         val prediction = lastResult ?: return
         val target = prediction.target ?: return

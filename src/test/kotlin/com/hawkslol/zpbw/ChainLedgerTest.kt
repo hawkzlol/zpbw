@@ -5,6 +5,25 @@ import com.hawkslol.zpbw.nativebridge.NativeResponseStep
 import kotlin.test.*
 
 class ChainLedgerTest {
+    @Test fun excludedTargetWithdrawsOnlyTheUnissuedFirstPreparation() {
+        val chain = ChainLedger<String, Any>(responseContract = TestResponseContracts.PAIR)
+        chain.add(1, "first")
+        assertFalse(chain.withdrawPreparation(2))
+        assertTrue(chain.withdrawPreparation(1))
+        assertEquals(0, chain.count)
+        chain.add(2, "next")
+        chain.cut(2)
+        assertFalse(chain.withdrawPreparation(2))
+        chain.add(3, "dependent")
+        assertFalse(chain.withdrawPreparation(3))
+        chain.cut(3)
+        val held = Any()
+        chain.retain(held, action = true)
+        assertFalse(chain.withdrawPreparation(2))
+        assertEquals(2, chain.count)
+        assertSame(held, chain.clear().single())
+    }
+
     @Test fun authoritativePhysicsRebaseDropsOldMotionWithoutSerializingOrLosingGenuineWarps() {
         val c = ChainLedger<String, Any>(responseContract = TestResponseContracts.PAIR)
         c.use(1); c.use(2); c.use(3)

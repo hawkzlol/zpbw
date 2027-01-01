@@ -38,7 +38,7 @@ class ZpbwClient : ClientModInitializer {
             EtherwarpOverlay.clear()
             ZpbwRuntime.reset()
         }
-        ClientTickEvents.START_CLIENT_TICK.register { ZpbwRuntime.sneakTiming.beginTick() }
+        ClientTickEvents.START_CLIENT_TICK.register { if (ZpbwRuntime.allowDebugLogging) ZpbwRuntime.sneakTiming.beginTick() }
         ClientTickEvents.END_CLIENT_TICK.register { ZpbwRuntime.tick() }
         ClientTickEvents.END_CLIENT_TICK.register { client ->
             val request = menuRequest
@@ -50,7 +50,7 @@ class ZpbwClient : ClientModInitializer {
                 client.gui.setScreen(ClickGuiScreen())
             }
         }
-        ClientTickEvents.END_CLIENT_TICK.register { ZpbwRuntime.sneakTiming.endTick() }
+        ClientTickEvents.END_CLIENT_TICK.register { if (ZpbwRuntime.allowDebugLogging) ZpbwRuntime.sneakTiming.endTick() }
         ClientCommandRegistrationCallback.EVENT.register(ClientCommandRegistrationCallback { dispatcher, _ -> registerCommands(dispatcher) })
     }
     fun registerCommands(dispatcher: CommandDispatcher<FabricClientCommandSource>) {
@@ -127,4 +127,12 @@ class ZpbwClient : ClientModInitializer {
     }
 }
 
-internal data class LogExportResult(val copied: Boolean, val file: Path?)
+internal data class LogExportResult(val copied: Boolean, val file: Path?) {
+    val warning get() = !copied || file == null
+    val notice get() = when {
+        copied && file != null -> "Copied to clipboard and saved to latest.txt."
+        copied -> "Copied to clipboard. Couldn’t update latest.txt."
+        file != null -> "Copy failed. Saved to logs/zpbw/latest.txt."
+        else -> "Copy and file save failed. See console."
+    }
+}

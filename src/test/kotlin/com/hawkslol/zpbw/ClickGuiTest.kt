@@ -28,6 +28,118 @@ class ClickGuiTest {
     private val resolutions = listOf(1920 to 1080, 2560 to 1440, 3440 to 1440, 3840 to 2160)
     private val values = ClickGuiValues(enabled = true, noSneakDelay = false, chainMax = 4, timeoutTicks = 19)
 
+    @Test fun soundPreviewRequiresEitherTheSavedSoundOrTheFallback() {
+        val saved = values.overlay.copy(soundId = "minecraft:entity.enderman.teleport")
+        val available = values.copy(overlay = saved, resolvedSoundId = saved.soundId)
+        val fallback = available.copy(resolvedSoundId = values.overlay.soundId)
+        val missing = available.copy(resolvedSoundId = null)
+        assertFalse(available.soundUnavailable)
+        assertTrue(fallback.soundUnavailable)
+        assertTrue(missing.soundUnavailable)
+        for (state in listOf(available, fallback, missing)) {
+            assertEquals(saved, state.overlay)
+            val actions = availableActions(GuiPage.SOUND, state)
+            assertTrue(GuiAction.PICK_SOUND in actions)
+            val preview = GuiAction.PREVIEW_SOUND
+            assertEquals(state.resolvedSoundId != null, preview in actions)
+            assertEquals(preview.takeIf { it in actions }, actionAt(GuiPage.SOUND, state, 300.0, 230.0))
+        }
+    }
+
+    @Test fun fallbackIsMarkedWithoutSelectingItAndTheSavedChoiceCanReturn() {
+        val preferred = "minecraft:entity.enderman.teleport"
+        val default = values.overlay.soundId
+        val available = values.copy(overlay = values.overlay.copy(soundId = preferred, customSound = true),
+            resolvedSoundId = preferred)
+        val fallback = available.copy(resolvedSoundId = default)
+        val missing = available.copy(resolvedSoundId = null)
+        val picker = GuiPicker(sounds = listOf(default, "minecraft:block.note_block.pling"))
+        val image = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        val output = System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let { Path.of(it, "mc${NativeIdentity.TARGET}") }
+        fun render(name: String, page: GuiPage, state: ClickGuiValues, model: GuiPicker = picker) {
+            ClickGuiRaster.paint(image, ClickGuiFrame(page, state, "1.0.7", picker = model))
+            if (output != null) {
+                Files.createDirectories(output)
+                ImageIO.write(image, "png", output.resolve("sound-$name.png").toFile())
+            }
+        }
+        fun rowColor(row: Int) = image.getRGB(308, (soundRows[row].bounds.y + 10) * 2)
+        render("fallback-picker", GuiPage.SOUND_PICKER, fallback)
+        assertEquals(rowColor(1), rowColor(0), "The fallback row must not have the selected background")
+        val tag = image.getRGB(950, 278, 125, 36, null, 0, 125)
+        render("restored-picker", GuiPage.SOUND_PICKER, available,
+            picker.copy(sounds = listOf(default, preferred)))
+        assertNotEquals(rowColor(1), rowColor(0))
+        assertFalse(tag.contentEquals(image.getRGB(950, 278, 125, 36, null, 0, 125)))
+        render("fallback", GuiPage.SOUND, fallback)
+        val controls = image.getRGB(520, 432, 726, 60, null, 0, 726)
+        render("missing", GuiPage.SOUND, missing)
+        assertFalse(controls.contentEquals(image.getRGB(520, 432, 726, 60, null, 0, 726)))
+        render("long-id", GuiPage.SOUND_PICKER, missing.copy(
+            overlay = missing.overlay.copy(soundId = "minecraft:" + "w".repeat(118))), GuiPicker())
+        assertTrue((304..1246).any { image.getRGB(it, 159) == 0xFF493B34.toInt() })
+        assertEquals(image.getRGB(280, 159), image.getRGB(1252, 159))
+    }
+
+    @Test fun fallbackPreviewShowsStopForTheActualPreviewId() {
+        val fallback = values.copy(overlay = values.overlay.copy(soundId = "minecraft:entity.enderman.teleport"),
+            resolvedSoundId = values.overlay.soundId)
+        val image = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        fun button(id: String?): IntArray {
+            ClickGuiRaster.paint(image, ClickGuiFrame(GuiPage.SOUND, fallback, "1.0.7",
+                picker = GuiPicker(previewSound = id)))
+            val rect = GuiAction.PREVIEW_SOUND.bounds
+            return image.getRGB(rect.x * 2, rect.y * 2, rect.width * 2, rect.height * 2, null, 0, rect.width * 2)
+        }
+        val idle = button(null)
+        assertContentEquals(idle, button(fallback.overlay.soundId))
+        assertFalse(idle.contentEquals(button(fallback.resolvedSoundId)))
+    }
+
+    @Test fun exportResultsFitBesideTheCopyButton() {
+        val image = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        val font = resource("font/barlow-regular.ttf").use { java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, it) }
+            .deriveFont(12f)
+        val context = java.awt.font.FontRenderContext(null, true, true)
+        for (copied in listOf(true, false)) for (saved in listOf(true, false)) {
+            val result = LogExportResult(copied, if (saved) Path.of(ClipboardReport.RELATIVE_PATH) else null)
+            val width = font.getStringBounds(result.notice, context).width
+            assertTrue(ClickGuiViewport.SIDEBAR_WIDTH + 13 + width + 8 < GuiAction.COPY_LOGS.bounds.x)
+        }
+        System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let {
+            val output = Path.of(it, "mc${NativeIdentity.TARGET}")
+            Files.createDirectories(output)
+            val result = LogExportResult(true, null)
+            ClickGuiRaster.paint(image, ClickGuiFrame(GuiPage.GENERAL, values, "1.0.7",
+                notice = result.notice, warning = result.warning))
+            ImageIO.write(image, "png", output.resolve("export-file-warning.png").toFile())
+        }
+    }
+
+    @Test fun configWarningStaysInTheHeaderOnEveryPageEvenWithAFooterNotice() {
+        val plain = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        val warned = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        val output = System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let { Path.of(it, "mc${NativeIdentity.TARGET}") }
+        for (page in GuiPage.entries) {
+            val frame = ClickGuiFrame(page, values, "1.0.7", notice = "Could not save Etherwarp settings.", warning = true)
+            ClickGuiRaster.paint(plain, frame)
+            ClickGuiRaster.paint(warned, frame.copy(values = values.copy(configLoadFailed = true)))
+            var title = false
+            var recovery = false
+            for (y in 0 until plain.height) for (x in 0 until plain.width) {
+                if (plain.getRGB(x, y) == warned.getRGB(x, y)) continue
+                assertTrue(x / 2 in ClickGuiViewport.SIDEBAR_WIDTH until GuiAction.CLOSE.bounds.x && y / 2 in 2..35)
+                if (x > 360 && y < 36) title = true
+                if (x > 360 && y > 38) recovery = true
+            }
+            assertTrue(title && recovery)
+            if (output != null && page == GuiPage.GENERAL) {
+                Files.createDirectories(output)
+                ImageIO.write(warned, "png", output.resolve("config-warning.png").toFile())
+            }
+        }
+    }
+
     @Test fun movingWarpPreferenceAndHelpAreIndependentlyReachable() {
         for (action in listOf(GuiAction.MOVING_CHAINS, GuiAction.MOVING_CHAINS_HELP)) {
             val rect = action.bounds
@@ -148,6 +260,45 @@ class ClickGuiTest {
         assertTrue(GuiAction.SOUND_PREVIOUS in availableActions(GuiPage.SOUND_PICKER, values, picker))
         assertFalse(GuiAction.SOUND_NEXT in availableActions(GuiPage.SOUND_PICKER, values, picker))
         assertNull(hit(GuiPage.BLINKWARP, values, GuiAction.GITHUB))
+    }
+
+    @Test fun debugLoggingSwitchAndTooltipAreReachableUnderOutboundPrediction() {
+        val action = GuiAction.ALLOW_DEBUG_LOGGING
+        assertTrue(values.allowDebugLogging)
+        assertTrue(GuiAction.OUTBOUND_PREDICTION.bounds.bottom < action.bounds.y)
+        assertTrue(action.bounds.bottom < GuiAction.GITHUB.bounds.y)
+        assertEquals(action, hit(GuiPage.GENERAL, values, action))
+        assertFalse(action in availableActions(GuiPage.BLINKWARP, values))
+        val version = checkNotNull(javaClass.getResourceAsStream("/fabric.mod.json")).bufferedReader().use {
+            JsonParser.parseReader(it).asJsonObject.get("version").asString
+        }
+        val frame = ClickGuiFrame(GuiPage.GENERAL, values, version)
+        val image = BufferedImage(1280, 800, BufferedImage.TYPE_INT_ARGB)
+        fun render(state: ClickGuiFrame): IntArray {
+            ClickGuiRaster.paint(image, state)
+            return image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        }
+        val enabled = render(frame)
+        val badge = GuiAction.DEBUG_LOGGING_HELP
+        assertEquals(badge, hit(GuiPage.GENERAL, values, badge))
+        // The raster is 2x. Measure the actual last light label pixel before the badge.
+        val end = (badge.bounds.x * 2 - 1 downTo 302).first { x ->
+            (528..559).any { y -> (enabled[y * image.width + x] ushr 16 and 255) > 180 }
+        }
+        assertTrue(badge.bounds.x * 2 - end - 1 in 8..18)
+        val disabled = render(frame.copy(values = values.copy(allowDebugLogging = false)))
+        assertFalse(enabled.contentEquals(disabled))
+        val hovered = render(frame.copy(hover = action))
+        System.getenv("ZPBW_CLICKGUI_PREVIEW")?.let {
+            val dir = Files.createDirectories(Path.of(it, "mc${NativeIdentity.TARGET}"))
+            ImageIO.write(image, "png", dir.resolve("debug-logging.png").toFile())
+        }
+        val focused = render(frame.copy(focus = action))
+        // Compare the tooltip area, excluding the switch outline.
+        fun tooltip(pixels: IntArray) = pixels.sliceArray(400 * image.width until 504 * image.width)
+        assertFalse(tooltip(enabled).contentEquals(tooltip(hovered)))
+        assertContentEquals(tooltip(hovered), tooltip(focused))
+        image.flush()
     }
 
     @Test fun resetIsOnlyClickableOnBlinkwarpAboveTheLogsButton() {
@@ -290,7 +441,7 @@ class ClickGuiTest {
                 val footer = pixel(image, viewport, ClickGuiViewport.SIDEBAR_WIDTH - 1, 390)
                 val panel = pixel(image, viewport, ClickGuiViewport.SIDEBAR_WIDTH, 390)
                 assertNotEquals(footer, panel, "Sidebar divider should continue below the footer line")
-                for (action in listOf(GuiAction.OVERLAY, GuiAction.BLINKWARP, GuiAction.NO_SNEAK_DELAY, GuiAction.SOUND, GuiAction.GENERAL)) {
+                for (action in listOf(GuiAction.OVERLAY, GuiAction.BLINKWARP, GuiAction.NO_SNEAK_DELAY, GuiAction.SOUND, GuiAction.BLOCKS, GuiAction.LCEW, GuiAction.GENERAL)) {
                     assertLabelCentered(image, viewport, action.bounds)
                 }
                 if (page == GuiPage.BLINKWARP) {

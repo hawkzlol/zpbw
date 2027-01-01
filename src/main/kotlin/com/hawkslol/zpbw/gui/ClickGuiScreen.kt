@@ -1,5 +1,6 @@
 package com.hawkslol.zpbw.gui
 
+import com.hawkslol.zpbw.geometry.BlockExclusions
 import com.hawkslol.zpbw.ZpbwClient
 import com.hawkslol.zpbw.ZpbwMessages
 import com.hawkslol.zpbw.ZpbwRuntime
@@ -21,8 +22,6 @@ import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import org.lwjgl.system.MemoryUtil
-import java.awt.image.BufferedImage
-import java.awt.image.DataBufferInt
 import java.net.URI
 import kotlin.math.roundToInt
 
@@ -37,9 +36,9 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     private var scrollbarGrab: Double? = null
     private var focus: GuiAction? = null
         set(value) {
-            val hadTextFocus = isEditor(field)
+            val hadTextFocus = field?.isEditor == true
             field = value
-            val hasTextFocus = isEditor(value)
+            val hasTextFocus = value?.isEditor == true
             if (hadTextFocus != hasTextFocus) NativeTextFocus.set(minecraft, this, hasTextFocus)
         }
     private var notice: String? = null
@@ -48,7 +47,16 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     private val version = ZpbwClient.version
     private var panel: PanelTexture? = null
     private var picker = GuiPicker()
+    private val blocks by lazy { BlockBrowser.fromRegistry() }
+    private val blockSearch by lazy {
+        createMenuEditor(minecraft, { picker.blocks.query }, { filterBlocks(it) },
+            { it.length <= 80 && it.none(Char::isISOControl) })
+    }
+    private var blockGrab: Double? = null
+    private var hoveredBlock: GuiAction? = null
     private var soundCatalog = emptyList<String>()
+    private var catalogSize = -1
+    private var catalogResolution: String? = null
     private var activeSlider: GuiAction? = null
     private var pendingLineWidth: Int? = null
     private var pendingSoundAdjustment: Float? = null
@@ -66,10 +74,18 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     override fun drawSettings(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
         val viewport = viewport() ?: return
         val values = values()
+        if (page == GuiPage.SOUND_PICKER && (catalogResolution != values.resolvedSoundId ||
+                catalogSize != minecraft.soundManager.availableSounds.size)) {
+            refreshSounds(values, picker.search, picker.soundPage)
+            if (focus in soundRows || focus in soundPreviews || focus !in availableActions(page, values, picker)) focus = null
+        }
+        if (focus == GuiAction.PREVIEW_SOUND && values.resolvedSoundId == null) focus = null
+        if (page == GuiPage.BLOCKS && picker.blocks.lines.isEmpty()) filterBlocks("")
         val pane = settingsPane(values)
         scroll = scroll.coerceIn(0.0, pane.limit.toDouble())
         val offset = scroll.roundToInt()
         val hover = pane.hit(viewport.x(mouseX.toDouble()), viewport.y(mouseY.toDouble()), offset)
+        hoveredBlock = hover?.takeIf { it in blockRows }
         val pixelScale = viewport.pixelScale.coerceAtMost(4.0)
         val rasterWidth = (ClickGuiViewport.WIDTH * pixelScale).roundToInt().coerceAtLeast(1)
         val rasterHeight = (ClickGuiViewport.HEIGHT * pixelScale).roundToInt().coerceAtLeast(1)
@@ -78,23 +94,25 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
             PanelTexture(rasterWidth, rasterHeight).also { panel = it }
         }
         val shownPicker = picker.copy(
+            blocks = if (focus == GuiAction.BLOCK_SEARCH) picker.blocks.copy(
+                cursor = blockSearch.cursorPos, selection = blockSearch.selectionPos) else picker.blocks,
             hexCursor = if (editingHex) hexEditor.cursorPos else null,
             hexSelection = if (editingHex) hexEditor.selectionPos else null,
             searchCursor = if (focus == GuiAction.SOUND_SEARCH) soundSearch.cursorPos else null,
             searchSelection = if (focus == GuiAction.SOUND_SEARCH) soundSearch.selectionPos else null,
             previewSound = preview?.takeIf { minecraft.soundManager.isActive(it.second) }?.first
         )
-        val shownValues = if (page == GuiPage.SOUND || page == GuiPage.SOUND_PICKER) {
-            val id = EtherwarpAudio.effectiveSoundId(values.overlay.soundId)
-            values.copy(overlay = values.overlay.copy(soundId = id))
-        } else values
-        surface.update(ClickGuiFrame(page, shownValues, version, hover, focus, notice, warning, shownPicker, offset))
+        surface.update(ClickGuiFrame(page, values, version, hover, focus, notice, warning, shownPicker, offset))
         graphics.fill(0, 0, width, height, ClickGuiView.SCRIM)
         graphics.pose().pushMatrix()
         try {
             graphics.pose().translate(viewport.left.toFloat(), viewport.top.toFloat())
                 .scale(viewport.scaleX.toFloat(), viewport.scaleY.toFloat())
             surface.texture.blit(graphics, ClickGuiViewport.WIDTH, ClickGuiViewport.HEIGHT)
+            if (page == GuiPage.BLOCKS) for ((index, row) in blockRowBounds.withIndex()) {
+                val stack = picker.blocks.at(index)?.entry?.icon ?: continue
+                graphics.fakeItem(stack, row.x + 8, row.y + 6)
+            }
         } finally {
             graphics.pose().popMatrix()
         }
@@ -109,6 +127,14 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
         val y = viewport.y(event.y())
         val pane = settingsPane(values)
         val offset = scroll.roundToInt().coerceIn(0, pane.limit)
+        val window = picker.blocks
+        if (page == GuiPage.BLOCKS && window.limit > 0 && BlockWindow.track.contains(x, y)) {
+            val thumb = window.thumb()
+            val grab = if (y >= thumb.y && y < thumb.bottom) y - thumb.y else thumb.height / 2.0
+            blockGrab = grab
+            picker = picker.copy(blocks = window.dragged(y, grab))
+            return true
+        }
         if (pane.limit > 0 && pane.track.contains(x, y)) {
             val thumb = pane.thumb(offset)
             val grab = if (y >= thumb.y && y < thumb.bottom) y - thumb.y else thumb.height / 2.0
@@ -127,6 +153,10 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
         val viewport = viewport() ?: return false
         val y = viewport.y(event.y())
+        blockGrab?.let { grab ->
+            picker = picker.copy(blocks = picker.blocks.dragged(y, grab))
+            return true
+        }
         scrollbarGrab?.let { grab ->
             scroll = settingsPane(values()).dragOffset(y, grab)
             return true
@@ -138,6 +168,7 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false
+        if (blockGrab != null) { blockGrab = null; return true }
         if (scrollbarGrab != null) { scrollbarGrab = null; return true }
         val slider = activeSlider ?: return false
         activeSlider = null
@@ -162,6 +193,11 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontal: Double, vertical: Double): Boolean {
         val viewport = viewport() ?: return false
         val pane = settingsPane(values())
+        if (page == GuiPage.BLOCKS && vertical.isFinite() && vertical != 0.0 && blockGrab == null &&
+            pane.clip.contains(viewport.x(mouseX), viewport.y(mouseY)) && picker.blocks.limit > 0) {
+            scrollBlocks(picker.blocks.first + if (vertical > 0) -2 else 2)
+            return true
+        }
         if (vertical == 0.0 || !vertical.isFinite() || activeSlider != null || scrollbarGrab != null ||
             pane.limit == 0 || !pane.clip.contains(viewport.x(mouseX), viewport.y(mouseY))) return false
         scroll = (scroll - vertical * 32.0).coerceIn(0.0, pane.limit.toDouble())
@@ -224,6 +260,7 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
 
     override fun charTyped(event: CharacterEvent): Boolean {
         if (page == GuiPage.COLOR && editingHex) return hexEditor.charTyped(event)
+        if (focus == GuiAction.BLOCK_SEARCH) return blockSearch.charTyped(event)
         if (focus == GuiAction.SOUND_SEARCH) return soundSearch.charTyped(event)
         return super.charTyped(event)
     }
@@ -234,6 +271,7 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
             activate(GuiAction.BACK, values)
             return true
         }
+        if (page == GuiPage.BLOCKS && !event.isCycleFocus() && blockKey(event, values)) return true
         if (editingHex && !event.isCycleFocus()) {
             if (event.isSelection() && picker.hexValid) activate(GuiAction.APPLY_COLOR, values)
             else hexEditor.keyPressed(event)
@@ -302,12 +340,20 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
         val previousPage = page
         when (action) {
             GuiAction.CHAIN_HELP, GuiAction.TIMEOUT_HELP, GuiAction.SOUND_ON_FAILED_HELP,
-            GuiAction.MOVING_CHAINS_HELP, GuiAction.NSD_HELP -> Unit
+            GuiAction.MOVING_CHAINS_HELP, GuiAction.NSD_HELP, GuiAction.DEBUG_LOGGING_HELP -> Unit
             GuiAction.OVERLAY -> page = GuiPage.OVERLAY
             GuiAction.BLINKWARP -> page = GuiPage.BLINKWARP
             GuiAction.NO_SNEAK_DELAY -> page = GuiPage.NO_SNEAK_DELAY
+            GuiAction.LCEW -> page = GuiPage.LCEW
             GuiAction.GENERAL -> page = GuiPage.GENERAL
             GuiAction.TOGGLE -> {
+                if (page == GuiPage.LCEW) {
+                    if (!ZpbwRuntime.configureLeftClickEtherwarp(!values.leftClickEtherwarp)) {
+                        warning = true
+                        notice = "Could not save Left Click Etherwarp."
+                    }
+                    return
+                }
                 val message = if (page == GuiPage.BLINKWARP) {
                     ZpbwRuntime.select(if (values.enabled) ZpbwRuntime.Mode.OFF else ZpbwRuntime.Mode.REPLAY)
                 } else ZpbwRuntime.configureNoSneakDelay(!values.noSneakDelay)
@@ -354,6 +400,10 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
                 warning = true
                 notice = "Could not save Outbound Prediction."
             }
+            GuiAction.ALLOW_DEBUG_LOGGING -> if (!ZpbwRuntime.configureDebugLogging(!values.allowDebugLogging)) {
+                warning = true
+                notice = "Could not save Allow Debug Logging."
+            }
             GuiAction.OVERLAY_TOGGLE -> save(values, values.overlay.copy(enabled = !values.overlay.enabled))
             GuiAction.SHOW_ALWAYS -> save(values, values.overlay.copy(showAlways = !values.overlay.showAlways))
             GuiAction.DEPTH -> save(values, values.overlay.copy(depth = !values.overlay.depth))
@@ -374,6 +424,24 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
             GuiAction.APPLY_COLOR -> {
                 if (picker.hexValid && save(values, picker.color.write(values.overlay, picker.draft.argb))) page = GuiPage.OVERLAY
             }
+            GuiAction.BLOCKS -> {
+                page = GuiPage.BLOCKS
+                filterBlocks("")
+                focus = GuiAction.BLOCK_SEARCH
+                blockSearch.selectAll()
+            }
+            GuiAction.BLOCK_SEARCH, GuiAction.BLOCK_CLEAR -> {
+                if (action == GuiAction.BLOCK_CLEAR) filterBlocks("")
+                focus = GuiAction.BLOCK_SEARCH
+                blockSearch.selectAll()
+            }
+            GuiAction.BLOCK_OVERLAY -> saveBlocks(values.blockExclusions.copy(hideOnOverlay = !values.blockExclusions.hideOnOverlay))
+            GuiAction.BLOCK_0, GuiAction.BLOCK_1, GuiAction.BLOCK_2, GuiAction.BLOCK_3,
+            GuiAction.BLOCK_4, GuiAction.BLOCK_5, GuiAction.BLOCK_6 ->
+                changeBlock(blockRows.indexOf(action), values.blockExclusions, remove = false)
+            GuiAction.REMOVE_BLOCK_0, GuiAction.REMOVE_BLOCK_1, GuiAction.REMOVE_BLOCK_2,
+            GuiAction.REMOVE_BLOCK_3, GuiAction.REMOVE_BLOCK_4, GuiAction.REMOVE_BLOCK_5, GuiAction.REMOVE_BLOCK_6 ->
+                changeBlock(blockRemovals.indexOf(action), values.blockExclusions, remove = true)
             GuiAction.SOUND -> page = GuiPage.SOUND
             GuiAction.SOUND_TOGGLE -> save(values, values.overlay.copy(customSound = !values.overlay.customSound))
             GuiAction.SOUND_ON_FAILED -> save(values, values.overlay.copy(soundOnFailedWarps = !values.overlay.soundOnFailedWarps))
@@ -383,8 +451,7 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
                 save(values, values.overlay.copy(soundTiming = timing))
             }
             GuiAction.PICK_SOUND -> {
-                soundCatalog = EtherwarpAudio.catalog()
-                filterSounds("", 0)
+                refreshSounds(values, "", 0)
                 page = GuiPage.SOUND_PICKER
                 focus = GuiAction.SOUND_SEARCH
                 soundSearch.selectAll()
@@ -393,7 +460,7 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
                 focus = GuiAction.SOUND_SEARCH
                 soundSearch.selectAll()
             }
-            GuiAction.PREVIEW_SOUND -> playPreview(EtherwarpAudio.effectiveSoundId(values.overlay.soundId), values.overlay)
+            GuiAction.PREVIEW_SOUND -> values.resolvedSoundId?.let { playPreview(it, values.overlay) }
             GuiAction.PREVIEW_0, GuiAction.PREVIEW_1, GuiAction.PREVIEW_2,
             GuiAction.PREVIEW_3, GuiAction.PREVIEW_4, GuiAction.PREVIEW_5 -> {
                 picker.sounds.getOrNull(soundPreviews.indexOf(action))?.let { playPreview(it, values.overlay) }
@@ -409,18 +476,15 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
             GuiAction.LINE_WIDTH, GuiAction.COLOR_PLANE, GuiAction.COLOR_HUE, GuiAction.COLOR_ALPHA,
             GuiAction.SOUND_PITCH, GuiAction.SOUND_VOLUME -> Unit
             GuiAction.COPY_LOGS -> {
+                if (!values.allowDebugLogging) return
                 notice = COPYING_LOGS
                 if (!exportingLogs) {
                     exportingLogs = true
                     ZpbwClient.copyLogs(minecraft) { result ->
                         exportingLogs = false
                         if (notice == COPYING_LOGS) {
-                            warning = !result.copied
-                            notice = when {
-                                result.copied -> "Copied debug logs to clipboard."
-                                result.file != null -> "Saved to logs/zpbw/latest.txt"
-                                else -> "Clipboard unavailable. Logs printed to console."
-                            }
+                            warning = result.warning
+                            notice = result.notice
                         }
                     }
                 }
@@ -435,6 +499,88 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
         if (focus !in availableActions(page, values(), picker)) focus = null
     }
 
+    private fun filterBlocks(query: String, first: Int = 0) {
+        val window = blocks.window(ZpbwRuntime.blockExclusions, query, minecraft.connection?.searchTrees())
+        picker = picker.copy(blocks = window.scrollTo(first))
+        hoveredBlock = null
+    }
+
+    private fun scrollBlocks(first: Int) {
+        picker = picker.copy(blocks = picker.blocks.scrollTo(first))
+        hoveredBlock = null
+        if (focus in blockRows || focus in blockRemovals) focus = null
+    }
+
+    private fun saveBlocks(next: BlockExclusions): Boolean {
+        warning = !ZpbwRuntime.configureBlockExclusions(next)
+        notice = if (warning) "Could not save block exclusions." else null
+        return !warning
+    }
+
+    private fun changeBlock(slot: Int, settings: BlockExclusions, remove: Boolean) {
+        val row = picker.blocks.at(slot)?.entry ?: return
+        val adding = row.active(settings) == null
+        if (remove && (row.bundled || adding)) return
+        if (!saveBlocks(if (remove) row.remove(settings) else row.toggle(settings))) return
+        if (adding) {
+            filterBlocks("")
+            blockSearch.selectAll()
+            focus = GuiAction.BLOCK_SEARCH
+        } else {
+            if (remove) filterBlocks(picker.blocks.query, picker.blocks.first)
+            focus = if (remove) null else blockRows[slot]
+        }
+    }
+
+    private fun blockKey(event: KeyEvent, values: ClickGuiValues): Boolean {
+        val key = event.key()
+        val window = picker.blocks
+        val editing = focus == GuiAction.BLOCK_SEARCH
+        if (key == InputConstants.KEY_ESCAPE) {
+            if (window.query.isEmpty()) return false
+            activate(GuiAction.BLOCK_CLEAR, values)
+            return true
+        }
+        if (key == InputConstants.KEY_PAGEUP || key == InputConstants.KEY_PAGEDOWN) {
+            scrollBlocks(window.first + if (key == InputConstants.KEY_PAGEUP) -blockRows.size else blockRows.size)
+            return true
+        }
+        val slot = blockRows.indexOf(focus)
+        if (key == InputConstants.KEY_MINUS && (!editing || window.query.isEmpty())) {
+            val selected = if (slot >= 0) slot else blockRows.indexOf(hoveredBlock)
+            val row = window.at(selected)?.entry
+            if (row != null && !row.bundled && row.active(values.blockExclusions) != null) {
+                changeBlock(selected, values.blockExclusions, remove = true)
+                return true
+            }
+        }
+        if ((editing || slot >= 0) && (key == InputConstants.KEY_DOWN || key == InputConstants.KEY_UP)) {
+            val step = if (key == InputConstants.KEY_DOWN) 1 else -1
+            var i = if (editing) window.first else window.first + slot + step
+            while (i in window.lines.indices && window.lines[i].entry == null) i += step
+            if (i < 0) focus = GuiAction.BLOCK_SEARCH
+            if (i in window.lines.indices) {
+                scrollBlocks(window.first.coerceIn(i - blockRows.lastIndex, i))
+                focus = blockRows[i - picker.blocks.first]
+            }
+            return true
+        }
+        if (!editing) return false
+        if (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER) {
+            if (window.query.isNotBlank()) blockRows.indices.firstOrNull { window.at(it)?.entry != null }
+                ?.let { changeBlock(it, values.blockExclusions, remove = false) }
+        } else blockSearch.keyPressed(event)
+        return true
+    }
+
+    // Resource reloads can restore a missing choice while the picker is open.
+    private fun refreshSounds(values: ClickGuiValues, search: String, page: Int) {
+        catalogSize = minecraft.soundManager.availableSounds.size
+        catalogResolution = values.resolvedSoundId
+        soundCatalog = EtherwarpAudio.catalog()
+        filterSounds(search, page)
+    }
+
     private fun filterSounds(search: String, page: Int) {
         val matches = searchSounds(soundCatalog, search)
         val batch = soundRows.size
@@ -445,9 +591,15 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
 
     private fun save(values: ClickGuiValues, overlay: EtherwarpOptions = values.overlay,
                      restrict: Boolean = values.disableInRestrictedLocations): Boolean {
-        if (ZpbwRuntime.configureEtherwarpOptions(restrict, overlay)) return true
+        if (ZpbwRuntime.configureEtherwarpOptions(restrict, overlay)) {
+            if (notice == ETHERWARP_SAVE_ERROR) {
+                notice = null
+                warning = false
+            }
+            return true
+        }
         warning = true
-        notice = "Could not save Etherwarp settings."
+        notice = ETHERWARP_SAVE_ERROR
         return false
     }
 
@@ -461,8 +613,12 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     private fun values(): ClickGuiValues = with(ZpbwRuntime.settingsSnapshot()) {
         var overlay = pendingLineWidth?.let { etherwarpOverlay.copy(lineWidth = it) } ?: etherwarpOverlay
         pendingSoundAdjustment?.let { overlay = updateSoundOption(overlay, checkNotNull(activeSlider), it) }
+        val resolved = if (page == GuiPage.SOUND || page == GuiPage.SOUND_PICKER)
+            EtherwarpAudio.effectiveSoundId(overlay.soundId) else overlay.soundId
         ClickGuiValues(enabled, noSneakDelay, chainMax, timeoutTicks, reducedChatLogs, disableChatLogs,
-            disableInRestrictedLocations, overlay, smoothLandings, outboundPrediction, movingChains, cameraInterpolation)
+            disableInRestrictedLocations, overlay, smoothLandings, outboundPrediction, movingChains, cameraInterpolation,
+            allowDebugLogging, blockExclusions, ZpbwRuntime.configLoadFailed, resolved, leftClickEtherwarp,
+            updateResult = if (page == GuiPage.GENERAL) ZpbwRuntime.updateResult else null)
     }
 
     private fun viewport(): ClickGuiViewport? {
@@ -472,6 +628,8 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     }
 
     override fun removed() {
+        blockGrab = null
+        hoveredBlock = null
         scrollbarGrab = null
         activeSlider = null
         pendingLineWidth = null
@@ -485,36 +643,28 @@ internal class ClickGuiScreen : NativeSettingsScreen(Component.literal("ZPBW Set
     private fun releasePanel() {
         val surface = panel ?: return
         panel = null
-        surface.texture.close()
+        surface.close()
     }
 
-    private inner class PanelTexture(val width: Int, val height: Int) {
-        private val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+    private inner class PanelTexture(val width: Int, val height: Int) : AutoCloseable {
         val texture = NativeGuiTexture(minecraft.textureManager, PANEL_TEXTURE, width, height)
-        private var previous: ClickGuiFrame? = null
+        private val raster = ClickGuiSurface(width, height, MemoryUtil.memByteBuffer(texture.pixels.pointer, width * height * 4))
 
-        fun update(frame: ClickGuiFrame) {
-            if (frame == previous) return
-            ClickGuiRaster.paint(image, frame)
-            val source = (image.raster.dataBuffer as DataBufferInt).data
-            val abgr = MemoryUtil.memIntBuffer(texture.pixels.pointer, source.size)
-            for (i in source.indices) {
-                val argb = source[i]
-                abgr.put(i, (argb and 0xFF00FF00.toInt()) or ((argb and 0x00FF0000) ushr 16) or ((argb and 0xFF) shl 16))
-            }
-            texture.upload()
-            previous = frame
+        fun update(frame: ClickGuiFrame) = raster.update(frame, texture::upload)
+
+        override fun close() {
+            try { raster.close() } finally { texture.close() }
         }
     }
 
     companion object {
         private val categoryMemory = GuiCategoryMemory()
-        private fun isEditor(action: GuiAction?) = action == GuiAction.SOUND_SEARCH || action == GuiAction.COLOR_HEX
         private val HEX_INPUT = Regex("#?[0-9a-fA-F]{0,8}")
         private val SOUND_QUERY = Regex("[A-Za-z0-9:._/ -]{0,80}")
         private val DRAG_CONTROLS = setOf(GuiAction.LINE_WIDTH, GuiAction.SOUND_VOLUME, GuiAction.SOUND_PITCH,
             GuiAction.COLOR_PLANE, GuiAction.COLOR_HUE, GuiAction.COLOR_ALPHA)
         private const val COPYING_LOGS = "Copying debug logs…"
+        private const val ETHERWARP_SAVE_ERROR = "Could not save Etherwarp settings."
         private val PANEL_TEXTURE = Identifier.fromNamespaceAndPath("zpbw", "dynamic/menu")
     }
 }

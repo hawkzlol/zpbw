@@ -1,5 +1,6 @@
 package com.hawkslol.zpbw
 
+import com.hawkslol.zpbw.geometry.BlockExclusions
 import com.hawkslol.zpbw.geometry.EtherwarpRaycast
 import com.hawkslol.zpbw.geometry.EtherwarpTrace
 import com.hawkslol.zpbw.geometry.atEyeHeight
@@ -30,6 +31,59 @@ class EtherwarpRaycastTest {
     }
     private val target = BlockPos(0, 1, 5)
     private fun world() = World().also { it.blocks[target] = Blocks.STONE.defaultBlockState() }
+
+    @Test fun customBlockStopsPredictionWithoutSeeingThroughItOrChangingClearance() {
+        val w = world()
+        val behind = BlockPos(0, 1, 7)
+        w.blocks[behind] = Blocks.GRASS_BLOCK.defaultBlockState()
+        val caster = EtherwarpRaycast(w) { _, _ -> w }
+        fun ray(settings: BlockExclusions) = caster.trace(Vec3(0.5, 1.27, 0.5), Vec3(0.5, 1.27, 10.5), exclusions = settings)
+        val excluded = BlockExclusions(mapOf("minecraft:stone" to true))
+        assertFalse(ray(excluded).succeeded)
+        assertNull(ray(excluded).pos)
+        assertEquals("excluded", ray(excluded).reason)
+        assertNull(ray(excluded.forOverlay()).pos)
+        assertEquals(target, ray(excluded.copy(hideOnOverlay = false).forOverlay()).pos)
+        assertEquals(target, ray(BlockExclusions(mapOf("minecraft:stone" to false))).pos)
+        w.blocks.remove(target)
+        w.blocks[behind.above()] = Blocks.STONE.defaultBlockState()
+        assertEquals("blocked_feet", ray(excluded).reason)
+    }
+
+    @Test fun togglingBundledSkipChangesTargetWithoutMakingAirOrObstructionsLandable() {
+        val w = world()
+        val torch = BlockPos(0, 1, 2)
+        w.blocks[torch] = Blocks.TORCH.defaultBlockState()
+        val ray = EtherwarpRaycast(w) { _, _ -> w }
+        val rules = BlockExclusions(allowedBundled = setOf("minecraft:torch", "minecraft:air"))
+        fun hit(settings: BlockExclusions) = ray.trace(Vec3(0.5, 1.27, 0.5), Vec3(0.5, 1.27, 10.5), exclusions = settings)
+        assertEquals(target, hit(BlockExclusions.DEFAULT).pos)
+        assertEquals(torch, hit(rules).pos)
+        assertTrue(hit(rules).succeeded)
+        w.blocks[torch.above()] = Blocks.STONE.defaultBlockState()
+        assertFalse(hit(rules).succeeded)
+        assertEquals(target, hit(BlockExclusions.DEFAULT).pos)
+    }
+
+    @Test fun overlaySwitchOnlyAffectsCustomExclusionsAndPreservesBundledChoices() {
+        val w = world()
+        val near = BlockPos(0, 1, 2)
+        val ray = EtherwarpRaycast(w) { _, _ -> w }
+        fun overlay(rules: BlockExclusions) =
+            ray.trace(Vec3(0.5, 1.27, 0.5), Vec3(0.5, 1.27, 10.5), exclusions = rules.forOverlay()).pos
+        val hide = BlockExclusions(mapOf("minecraft:stone" to true),
+            setOf("minecraft:torch", "minecraft:wall_torch"))
+        val show = hide.copy(hideOnOverlay = false)
+        assertNull(overlay(hide))
+        assertEquals(target, overlay(show))
+        assertTrue(show.excludes(Blocks.STONE))
+        for (block in listOf(Blocks.TORCH, Blocks.WALL_TORCH)) {
+            w.blocks[near] = block.defaultBlockState()
+            assertEquals(near, overlay(hide))
+            assertEquals(near, overlay(show))
+            assertEquals(target, overlay(show.copy(allowedBundled = emptySet())))
+        }
+    }
 
     @Test fun frozenEyeComparisonScoresSuccessfulAndMissedUsesBeforeAnySubsequentWorldChange() {
         val w = World()

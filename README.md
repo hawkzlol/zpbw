@@ -1,6 +1,6 @@
 # Zero Ping Blinkwarp!
 
-**ZPBW 1.0.6 adds Minecraft 26.4 support and keeps 26.3.** Minecraft 26.2 support ended with [1.0.5](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.5).
+**ZPBW 1.0.7 adds Left Click Etherwarp and Block Exclusions for Minecraft 26.3 and 26.4.** Minecraft 26.2 support ended with [1.0.5](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.5).
 
 Immediately teleports you to your targeted block, and allows you to move around (non camera zpew), when you attempt an etherwarp.
 
@@ -20,14 +20,16 @@ Server lag compensation and hotbar and replay recovery run automatically. Outbou
 
 ## Installation
 
-Download **[ZPBW 1.0.6](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.6)** for your Minecraft version. You need **Java 25**, **Fabric API** and **Fabric Language Kotlin 1.13.13+kotlin.2.4.10 or newer**.
+Download **[ZPBW 1.0.7](https://github.com/hawkzlol/zpbw/releases/tag/v1.0.7)** for your Minecraft version. You need **Java 25**, **Fabric API** and **Fabric Language Kotlin 1.13.13+kotlin.2.4.10 or newer**.
 
 | Minecraft | Download | Minimum Fabric Loader | Minimum Fabric API |
 | --- | --- | --- | --- |
-| 26.3 | [zpbw-mc26.3-1.0.6.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.6/zpbw-mc26.3-1.0.6.jar) | 0.19.5 | 0.165.0+26.3 |
-| 26.4 | [zpbw-mc26.4-1.0.6.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.6/zpbw-mc26.4-1.0.6.jar) | 0.20.1 | 0.169.1+26.4 |
+| 26.3 | [zpbw-mc26.3-1.0.7.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.7/zpbw-mc26.3-1.0.7.jar) | 0.19.5 | 0.165.0+26.3 |
+| 26.4 | [zpbw-mc26.4-1.0.7.jar](https://github.com/hawkzlol/zpbw/releases/download/v1.0.7/zpbw-mc26.4-1.0.7.jar) | 0.20.1 | 0.169.1+26.4 |
 
 Put the matching JAR and dependencies in `mods`, removing the previous standalone ZPBW JAR. Keep your configuration. Prediction and NoSneakDelay default to off on a fresh installation. Blackwell is not required.
+
+If ZPBW cannot load `config/zpbw/config.json`, the menu shows a warning and saving pauses. Close Minecraft, back up the file, and fix it or restore a working copy. To start with defaults, rename the file instead. Restart Minecraft to load your settings and resume saving.
 
 ## Commands
 
@@ -45,11 +47,17 @@ Every setting below is saved between sessions.
 
 Under General, **Reduced Chat Logs** shows a short message for destination mismatches. **Disable Chat Logs** mutes all automatic ZPBW chat messages and takes precedence over reduced mode. Command replies and debug exports remain available.
 
+**Block Exclusions** lets you search by block name, registry ID or Creative tag. Click a result to exclude it. Turn a row off to allow the block again, or use the minus button to remove a custom entry. Bundled exclusions are the blocks the prediction ray normally passes through. Matching freestanding and wall variants share a switch. **Hide on overlay** hides your custom exclusions from the preview. Bundled switches always apply to both the overlay and prediction. The server still determines where you land.
+
+**LCEW (Left Click Etherwarp)** is off by default. Enable it below Block Exclusions to replace an attack with one Etherwarp when holding an Etherwarp Conduit or a merged AOTE or AOTV. It sneaks for the merged items and returns control to your sneak key after use. Holding attack does not repeat the warp.
+
 **Disable in Puzzles, Bosses & Similar** is enabled by default. It pauses new Blinkwarp predictions in Boulder, Teleport Maze, trap rooms, Maxor's phase, Glacite Mineshafts, Jungle Temple, Dojo and guest islands.
 
 **Overlay** highlights the landing block for an armed Etherwarp item. Enable **Show Always** to preview while holding an eligible item without sneaking. While a Blinkwarp is pending, the highlight previews the next jump from the predicted landing. Set the colors with the visual picker or enter `#RRGGBB` or `#RRGGBBAA`. You can also adjust opacity, outline width, depth, and block shape.
 
 **Sounds** lets you search and preview Minecraft sounds and adjust their volume and pitch. **Blinkwarp** plays the selected sound when the local prediction takes effect. **Play Sound on Failed Guesses.** also replaces a matching nearby server cue when no local sound played. **Etherwarp** waits for the server's matching sound.
+
+If your sound is unavailable, ZPBW keeps your selection and labels the fallback. Preview uses that fallback until your sound returns. If neither is available, Preview is disabled and you can still choose another sound.
 
 NoSneakDelay attempts to send sneak input earlier while preserving packet order. An early input already sent to the server must remain committed through its first natural input tick; movement-key changes during that interval can wait until the following sample. Once the commitment ends, current keys are sampled directly without replaying an older deferred snapshot.
 
@@ -57,9 +65,11 @@ Timeouts count every nonzero server Ping packet and require a minimum number of 
 
 ## Update notifications
 
-ZPBW checks the latest stable GitHub release once per session. If there's a newer JAR for your Minecraft version, a notification appears after you join SkyBlock.
+ZPBW checks the latest stable GitHub release once per session. **General** shows the result as soon as it arrives, including the new version if a compatible JAR is available. It also tells you if no compatible release was found or the check failed.
 
-If you're on 1.0.5, download 1.0.6 manually. The old checker requires a 26.2 JAR before it can offer an update.
+After you join SkyBlock, ZPBW can announce an available update in chat. **Reduced Chat Logs** and **Disable Chat Logs** both silence that announcement. You can still check General without making another request.
+
+If you use ZPBW 1.0.5 on Minecraft 26.3, download 1.0.7 manually. The old checker requires a 26.2 JAR before it can offer an update.
 
 SkyBlock detection reads Minecraft's sidebar and tab list directly. It does not require another SkyBlock mod or inherit another mod's developer overrides.
 
@@ -67,9 +77,9 @@ SkyBlock detection reads Minecraft's sidebar and tab list directly. It does not 
 
 **Known issue.** With the AutoStep Talisman enabled, releasing sneak immediately after a Blinkwarp may cause lagback.
 
-Run `/zpbw logs` after the problem occurs, **before closing Minecraft**, and include the copied text in a [bug report](https://github.com/hawkzlol/zpbw/issues/new?template=bug_report.yml). Explain what you clicked, what you expected and what happened instead. A short clip can help with movement or interaction problems.
+Run `/zpbw logs` after the problem occurs, **before closing Minecraft**. Review the report, then paste a short excerpt in the [bug report](https://github.com/hawkzlol/zpbw/issues/new?template=bug_report.yml). To share the full report, attach `logs/zpbw/latest.txt` under **Attachments and additional context** only if the export says the file was saved. If the file update failed, any older copy is out of date. Explain what you clicked, what you expected and what happened instead. A short clip can help with movement or interaction problems.
 
-Diagnostics are kept in a bounded in-memory buffer for the current launch; ZPBW does not continuously write diagnostic files. The report includes relevant mod versions, settings and recent prediction events, including coordinates. It excludes chat, account details, server addresses and raw packet payloads. Review the copied text before posting it publicly.
+**Allow Debug Logging** in General is on by default. Turn it off to pause capture and reduce processing. The copy button is disabled while capture is paused. Earlier entries stay in memory until you close Minecraft and remain available via `/zpbw logs`. Turn it back on before reproducing an issue. ZPBW writes a report only when you request one. The report includes relevant mod versions, settings and recent prediction events, including coordinates. It excludes chat, account details, server addresses and raw packet payloads. Review the copied text before posting it publicly.
 
 ## Building from source
 
@@ -80,6 +90,10 @@ python tools/verify_supported_native.py
 ```
 
 This runs a clean build and the tests for Minecraft 26.3 and 26.4. Find both JARs and the verification report in `artifacts/supported-builds/`. The 26.3 build uses Gradle 9.6.0 and Loom 1.17.11. The 26.4 build uses Gradle 9.8.0 and Loom 1.19.7.
+
+Both builds take their version from the top-level `productVersion` in `native-targets.json`. Each completed run keeps the 26.4 test XML and verification reports in `evidence/mc26.4/` relative to its receipt. The receipt links to the 26.3 archive under `artifacts/native-pairs/`. A successful build does not establish in-game compatibility.
+
+Successful Windows and Ubuntu jobs each publish a **zpbw-evidence** artifact in GitHub Actions. It contains receipts, source records, raw test XML and JAR hashes for both versions. Extract it and run `python tools/ci_evidence.py <extracted-directory>` from a trusted checkout, or use the included standalone verifier for a trusted build. The result stays `BUILT_UNQUALIFIED`. CI does not deploy the mod.
 
 # How it works, and why.
 

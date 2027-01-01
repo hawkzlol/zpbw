@@ -11,6 +11,188 @@ import java.security.MessageDigest
 import kotlin.test.*
 
 class ZpbwSettingsStoreTest {
+    @Test fun failedLoadProtectsEvenARepairedFileUntilPreferencesAreRead() {
+        val dir = Files.createTempDirectory("zpbw-config-repair")
+        val store = ZpbwSettingsStore(dir)
+        val valid = """{"enabled":true,"timeoutTicks":7,"chainMax":2,"firstInstall":false,"allowDebugLogging":false,"future":27}"""
+        val defaults = store.load()
+        assertFalse(store.loadFailed)
+        fun assertProtected(original: String) {
+            assertTrue(store.loadFailed)
+            assertFailsWith<IllegalStateException> { store.save(defaults) }
+            assertFailsWith<IllegalStateException> { store.saveStrict(defaults) }
+            assertFailsWith<IllegalStateException> { store.saveStrictIfChanged(defaults) }
+            assertEquals(original, Files.readString(store.path))
+        }
+        for (broken in listOf("{broken", valid.replace("true", "\"true\""), valid.replace(":7", ":2.5"))) {
+            Files.writeString(store.path, broken)
+            assertFails { store.loadWithResult() }
+            assertProtected(broken)
+            Files.writeString(store.path, valid)
+            assertProtected(valid)
+            val loaded = store.load()
+            assertFalse(store.loadFailed)
+            assertTrue(loaded.enabled)
+            assertFalse(loaded.allowDebugLogging)
+            assertEquals(7, loaded.timeoutTicks)
+            val changed = loaded.copy(etherwarpOverlay = loaded.etherwarpOverlay.copy(lineWidth = 4))
+            store.saveStrictIfChanged(changed)
+            assertEquals(changed, ZpbwSettingsStore(dir).load())
+            assertContains(Files.readString(store.path), "\"future\": 27")
+        }
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun unreadableConfigIsNotTreatedAsFirstInstallOrUnlockedByRemovingIt() {
+        val dir = Files.createTempDirectory("zpbw-config-unavailable")
+        val store = ZpbwSettingsStore(dir)
+        Files.createDirectory(store.path)
+        assertFails { store.load() }
+        assertTrue(store.loadFailed)
+        Files.delete(store.path)
+        assertFails { store.saveStrict(ZpbwSettings()) }
+        assertFalse(Files.exists(store.path))
+        val fresh = store.load()
+        assertTrue(fresh.firstInstall)
+        assertFalse(store.loadFailed)
+        store.save(fresh.copy(firstInstall = false))
+        assertFalse(store.load().firstInstall)
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun repeatedSliderLimitsNeverReachReplacementAndDistinctEditsStillCommit() {
+        val dir = Files.createTempDirectory("zpbw-slider-limits")
+        var writes = 0
+        val store = ZpbwSettingsStore(dir) { source, target ->
+            writes++
+            Files.move(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        for (high in listOf(false, true)) {
+            val initial = ZpbwSettings(firstInstall = false)
+            val limits = initial.etherwarpOverlay.copy(lineWidth = if (high) 8 else 1,
+                soundVolume = if (high) 2f else 0f, soundPitch = if (high) 2f else .1f)
+            store.save(initial.copy(etherwarpOverlay = limits))
+            val loaded = store.load()
+            val start = writes
+            repeat(10) { store.saveStrictIfChanged(loaded.copy(etherwarpOverlay = limits.copy())) }
+            assertEquals(start, writes)
+            val step = if (high) -1 else 1
+            val edits = listOf(limits.copy(lineWidth = limits.lineWidth + step),
+                limits.copy(soundVolume = limits.soundVolume + step * .01f),
+                limits.copy(soundPitch = limits.soundPitch + step * .01f))
+            for (overlay in edits) {
+                val next = loaded.copy(etherwarpOverlay = overlay)
+                store.saveStrictIfChanged(next)
+                store.saveStrictIfChanged(next.copy())
+                assertEquals(next, ZpbwSettingsStore(dir).load())
+                store.saveStrictIfChanged(loaded)
+            }
+            assertEquals(start + 6, writes)
+        }
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun failedEditsNeverAdvanceTheSavedSnapshot() {
+        val dir = Files.createTempDirectory("zpbw-slider-retry")
+        var failNext = false
+        var attempts = 0
+        val store = ZpbwSettingsStore(dir) { source, target ->
+            attempts++
+            if (failNext) {
+                failNext = false
+                throw IOException("test write failure")
+            }
+            Files.move(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        val initial = ZpbwSettings(firstInstall = false)
+        store.saveStrict(initial)
+        val width = initial.copy(etherwarpOverlay = initial.etherwarpOverlay.copy(lineWidth = 8))
+        failNext = true
+        assertFailsWith<IOException> { store.saveStrictIfChanged(width) }
+        assertFalse(store.loadFailed)
+        assertEquals(initial, ZpbwSettingsStore(dir).load())
+        store.saveStrictIfChanged(width)
+        assertEquals(width, ZpbwSettingsStore(dir).load())
+        val pendingTimeout = width.copy(timeoutTicks = 8)
+        failNext = true
+        assertFailsWith<IOException> { store.save(pendingTimeout) }
+        store.saveStrictIfChanged(pendingTimeout)
+        store.saveStrictIfChanged(pendingTimeout)
+        assertEquals(pendingTimeout, ZpbwSettingsStore(dir).load())
+        assertEquals(5, attempts)
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun debugLoggingDefaultsOnAndPersistsIndependentlyOfChatAndPrediction() {
+        val dir = Files.createTempDirectory("zpbw-debug")
+        val store = ZpbwSettingsStore(dir)
+        assertTrue(store.load().allowDebugLogging)
+        Files.writeString(store.path, """{"firstInstall":false,"chainMax":5,"timeoutTicks":20,"disableChatLogs":true}""")
+        val legacy = store.load()
+        assertTrue(legacy.allowDebugLogging)
+        val off = legacy.copy(allowDebugLogging = false)
+        store.saveStrict(off)
+        assertEquals(off, ZpbwSettingsStore(dir).load())
+        store.save(off.copy(disableChatLogs = false, outboundPrediction = false))
+        assertFalse(store.load().allowDebugLogging)
+        store.saveStrict(legacy)
+        assertEquals(legacy, store.load())
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun nearLimitUtf8SettingsRoundTripAndOverflowPreservesOriginal() {
+        val dir = Files.createTempDirectory("zpbw-utf8-limit")
+        val store = ZpbwSettingsStore(dir)
+        val settings = ZpbwSettings(firstInstall = false, allowDebugLogging = false)
+        store.saveStrict(settings)
+        val root = JsonParser.parseString(Files.readString(store.path)).asJsonObject
+        root.addProperty("future", "")
+        val space = 65_536 - root.toString().toByteArray().size
+        val value = "界".repeat(space / 3) + "x".repeat(space % 3)
+        root.addProperty("future", value)
+        root.addProperty("allowDebugLogging", true) // One byte shorter than false.
+        Files.writeString(store.path, root.toString())
+        assertEquals(65_535L, Files.size(store.path))
+        assertTrue(store.load().allowDebugLogging)
+        store.saveStrict(settings)
+        assertEquals(65_536L, Files.size(store.path))
+        assertEquals(settings, ZpbwSettingsStore(dir).load())
+        assertEquals(value, JsonParser.parseString(Files.readString(store.path)).asJsonObject["future"].asString)
+
+        // An older readable document that cannot accommodate all current fields.
+        root.remove("allowDebugLogging")
+        root.addProperty("future", value + "x")
+        val original = root.toString().toByteArray()
+        Files.write(store.path, original)
+        val unchanged = store.load()
+        val guarded = ZpbwSettingsStore(dir) { _, _ -> fail("Overflow reached replacement") }
+        assertFailsWith<IllegalArgumentException> { guarded.save(settings) }
+        assertFailsWith<IllegalArgumentException> { guarded.saveStrict(settings) }
+        assertContentEquals(original, Files.readAllBytes(store.path))
+        assertEquals(unchanged, store.load())
+        assertEquals(1L, Files.list(dir).use { it.count() })
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
+    @Test fun oversizedMigrationStaysPendingWithOriginalAndBackupIntact() {
+        val dir = Files.createTempDirectory("zpbw-migration-limit")
+        val store = ZpbwSettingsStore(dir)
+        val original = """{"future":"${"x".repeat(65_500)}"}""".toByteArray()
+        Files.write(store.path, original)
+        assertTrue(store.loadWithResult().normalizationPending)
+        assertContentEquals(original, Files.readAllBytes(store.path))
+        assertBackup(dir, original)
+        removeBackups(dir)
+        Files.delete(store.path)
+        Files.delete(dir)
+    }
+
     @Test fun cameraInterpolationIsOptInAndPersistsIndependentlyOfSmoothLandings() {
         val store = ZpbwSettingsStore(Files.createTempDirectory("zpbw-camera-options"))
         Files.writeString(store.path, """{"smoothLandings":true}""")
@@ -284,6 +466,7 @@ class ZpbwSettingsStoreTest {
             val result=store.loadWithResult()
             assertEquals(ZpbwSettings(enabled=true,noSneakDelay=true,timeoutTicks=7,firstInstall=false,chainMax=expected),result.settings)
             assertTrue(result.normalizationPending)
+            assertFalse(store.loadFailed)
             assertEquals(input=="2.5",result.diagnostics.any { it.startsWith("CHAIN_MAX_CONFIG_INVALID ") })
             assertTrue(result.diagnostics.any { it.startsWith("CONFIG_NORMALIZATION_PENDING ") })
             assertTrue(result.diagnostics.all { it.length<=100 && !it.contains("private") })

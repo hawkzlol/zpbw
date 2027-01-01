@@ -1,6 +1,7 @@
 package com.hawkslol.zpbw.mixin;
 
 import com.hawkslol.zpbw.ZpbwRuntime;
+import com.hawkslol.zpbw.LeftClickEtherwarp;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.KeyMapping;
@@ -13,11 +14,28 @@ import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Minecraft.class)
 public abstract class ZpbwInputDispatchMixin {
+    @WrapOperation(method = "handleKeybinds", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/Minecraft;startAttack()Z"), require = 1, allow = 1)
+    private boolean zpbw$leftClick(Minecraft client, Operation<Boolean> original) {
+        return !LeftClickEtherwarp.attack() && original.call(client);
+    }
+
+    // After the attack loop, before the normal use loop. No key state or click count is written.
+    @Inject(method = "handleKeybinds", at = @At(value = "FIELD",
+            target = "Lnet/minecraft/client/Options;keyUse:Lnet/minecraft/client/KeyMapping;", ordinal = 2),
+            require = 1, allow = 1)
+    private void zpbw$leftClickUse(CallbackInfo ci) { LeftClickEtherwarp.usePhase(); }
+
+    @ModifyArg(method = "handleKeybinds", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/Minecraft;continueAttack(Z)V"), index = 0, require = 1, allow = 1)
+    private boolean zpbw$heldAttack(boolean held) { return LeftClickEtherwarp.continued(held); }
+
     @Inject(method = "handleKeybinds", at = @At("HEAD"))
     private void zpbw$queuedNativeInput(CallbackInfo ci) {
         ZpbwRuntime.beginNativeInputPass();

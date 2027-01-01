@@ -12,7 +12,8 @@ data class EtherwarpRotationPrediction(
     val target: BlockPos?,
     val landingFeetPosition: Vec3?,
     val diagnostics: List<String>,
-    val trace: EtherwarpTrace? = null
+    val trace: EtherwarpTrace? = null,
+    val excluded: Boolean = false
 )
 data class EtherwarpTrace(val ray: EtherwarpRaycast.Snapshot, val eyeHeight: Double)
 
@@ -32,7 +33,8 @@ object EtherwarpPredictor {
         requireArmed: Boolean = true,
         countSkips: Boolean = true,
         sneakingOverride: Boolean? = null,
-        captureTrace: Boolean = false
+        captureTrace: Boolean = false,
+        exclusions: BlockExclusions = BlockExclusions.DEFAULT
     ): EtherwarpRotationPrediction? {
         val player = mc.player ?: return null
         val heldData = heldItemData(player.mainHandItem)
@@ -49,14 +51,14 @@ object EtherwarpPredictor {
         val look = EtherwarpRaycast.direction(yaw, pitch)
         val level = mc.level ?: return null
         val hit = EtherwarpRaycast(level) { x, z -> if (level.hasChunk(x, z)) level.getChunk(x, z) else null }
-            .trace(start, start.add(look.scale(range)), captureTrace, detailed = countSkips)
+            .trace(start, start.add(look.scale(range)), captureTrace, detailed = countSkips, exclusions = exclusions)
         val landing = if (hit.succeeded) hit.pos?.let { Vec3(it.x + 0.5, hit.landingFeetY!!.toDouble(), it.z + 0.5) } else null
         val diagnostics = if (!countSkips) emptyList() else {
             val input = "origin=$position anchorOverride=${sourceOverride != null} eye=$eyeHeight bodyEye=${player.eyeHeight} eyePose=$eyePose playerPose=${player.pose} crouching=${player.isCrouching} shift=${player.isShiftKeyDown} keyShift=${mc.options.keyShift.isDown} effectiveSneak=$sneaking override=$sneakingOverride yaw=$yaw pitch=$pitch range=$range direction=double"
             listOf(input) + hit.details
         }
         return EtherwarpRotationPrediction(hit.succeeded, hit.pos, landing, diagnostics,
-            hit.snapshot?.let { EtherwarpTrace(it, eyeHeight) })
+            hit.snapshot?.let { EtherwarpTrace(it, eyeHeight) }, excluded = hit.reason == "excluded")
     }
 
     /** Additional read of loaded geometry for the diagnostic comparison at use time. */
@@ -83,10 +85,16 @@ object EtherwarpPredictor {
 
     private data class HeldData(val id: String?, val hasEthermerge: Boolean, val tunedTransmission: Int)
 
-    fun qualifiesForBlockUse(stack: ItemStack, sneaking: Boolean): Boolean {
+    /** Null means the attack belongs to vanilla. Conduits can be used without sneaking. */
+    internal fun sneakRequired(stack: ItemStack): Boolean? {
         val data = heldItemData(stack)
-        return isEtherwarpItem(data) && data.tunedTransmission in 0..4 &&
-            (sneaking || data.id == "ETHERWARP_CONDUIT")
+        if (!isEtherwarpItem(data) || data.tunedTransmission !in 0..4) return null
+        return data.id != "ETHERWARP_CONDUIT"
+    }
+
+    fun qualifiesForBlockUse(stack: ItemStack, sneaking: Boolean): Boolean {
+        val required = sneakRequired(stack) ?: return false
+        return !required || sneaking
     }
 
     private fun heldItemData(stack: ItemStack): HeldData {

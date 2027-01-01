@@ -1,6 +1,8 @@
 # Full final26.4 native lane
 
-Minecraft identity is exactly26.4; descriptor predicate =26.4; stable mod1.0.6.
+This build targets Minecraft 26.4 exactly. Both maintained builds use the
+top-level `productVersion` in `native-targets.json`. The client archive check
+uses the Gradle user home selected for this build.
 Use Java25 and this root's pinned Gradle9.8/Loom1.19.7 wrapper. The maintained
 entry point is python tools/verify_supported_native.py from public-repo.
 

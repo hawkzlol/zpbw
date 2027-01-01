@@ -5,9 +5,9 @@ plugins {
     id 'org.jetbrains.kotlin.jvm'
 }
 group = 'com.hawkslol.zpbw'
-version = '1.0.6'
-base { archivesName = 'zpbw-mc26.4' }
 def product = file('../..').canonicalFile
+version = new JsonSlurper().parse(new File(product, 'native-targets.json')).productVersion
+base { archivesName = 'zpbw-mc26.4' }
 def selected = new JsonSlurper().parseText(providers.exec {
     commandLine 'python', '-B', file('source_routes.py')
 }.standardOutput.asText.get())
@@ -46,6 +46,7 @@ tasks.withType(JavaCompile).configureEach { options.release = 25 }
 tasks.named('compileKotlin') { compilerOptions.moduleName.set('zpbw') }
 def report = layout.buildDirectory.file('reports/native/effective-sources.json')
 tasks.register('effectiveSources') {
+    inputs.property('version', project.version)
     inputs.files(selected.values().collect { new File(product,it.path) })
     inputs.property('routes', JsonOutput.toJson(selected))
     outputs.file(report)
@@ -54,7 +55,7 @@ tasks.register('effectiveSources') {
             [(logical): [path:new File(product,row.path).canonicalPath, sha256:row.sha256, owner:row.owner]]
         }
         report.get().asFile.parentFile.mkdirs()
-        report.get().asFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([target:'26.4',sources:result]))
+        report.get().asFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([target:'26.4',version:project.version,sources:result]))
     }
 }
 processResources {
@@ -105,7 +106,7 @@ tasks.register('resolvedInputs') {
 }
 def verifyInputs = tasks.register('verifyFinalInputs', Exec) {
     dependsOn 'resolvedInputs'
-    commandLine 'python','-B',file('verify_inputs.py')
+    commandLine 'python','-B',file('verify_inputs.py'),gradle.gradleUserHomeDir.absolutePath
 }
 tasks.matching { it.name in ['compileKotlin','compileJava','compileTestKotlin','compileTestJava','jar','test'] }.configureEach {
     dependsOn verifyInputs

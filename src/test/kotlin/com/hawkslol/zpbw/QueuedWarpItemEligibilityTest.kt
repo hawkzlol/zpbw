@@ -18,6 +18,19 @@ class QueuedWarpItemEligibilityTest {
         val data=if (nested) CompoundTag().apply { put("ExtraAttributes",tag) } else tag
         return ItemStack(Items.DIAMOND_SHOVEL).apply { set(DataComponents.CUSTOM_DATA,CustomData.of(data)) }
     }
+    @Test fun leftClickOnlyClaimsAnEligibleEtherwarpItem() {
+        for (nested in listOf(false, true)) {
+            for (id in listOf("ASPECT_OF_THE_END", "ASPECT_OF_THE_VOID")) {
+                assertNull(EtherwarpPredictor.sneakRequired(item(id, nested = nested)))
+                assertEquals(true, EtherwarpPredictor.sneakRequired(item(id, true, 4, nested)))
+                assertNull(EtherwarpPredictor.sneakRequired(item(id, true, 5, nested)))
+            }
+            assertEquals(false, EtherwarpPredictor.sneakRequired(item("ETHERWARP_CONDUIT", nested = nested)))
+            assertNull(EtherwarpPredictor.sneakRequired(item("OTHER", true, nested = nested)))
+        }
+        assertNull(EtherwarpPredictor.sneakRequired(ItemStack.EMPTY))
+        assertNull(EtherwarpPredictor.sneakRequired(ItemStack(Items.DIAMOND_SHOVEL)))
+    }
     @Test fun conduitKeepsItsExistingUnsneakedEligibility() {
         for (nested in listOf(false,true)) for (sneak in listOf(false,true))
             assertTrue(EtherwarpPredictor.qualifiesForBlockUse(item("ETHERWARP_CONDUIT",nested=nested),sneak))

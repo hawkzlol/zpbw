@@ -52,10 +52,13 @@ body:
     id: logs
     attributes:
       label: ZPBW diagnostics
-      description: Run /zpbw logs after the problem, before closing Minecraft, and paste the clipboard here. Review it before posting; diagnostics can include coordinates and installed mod versions.
+      description: |
+        Run /zpbw logs after the problem, before closing Minecraft. Paste a short relevant excerpt here.
+        For the full report, attach logs/zpbw/latest.txt in the additional context field below.
+        Review both before sharing. They can include coordinates and installed mod versions.
       render: text
   - type: textarea
     id: extra
     attributes:
-      label: Clip or additional context
-      description: Optional. Attach a short clip or describe other mods involved in the interaction.
+      label: Attachments and additional context
+      description: Optional. Drag your reviewed latest.txt file or a short clip here, or describe other mods involved.

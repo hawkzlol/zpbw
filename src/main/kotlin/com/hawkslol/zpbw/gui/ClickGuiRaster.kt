@@ -29,18 +29,23 @@ internal object ClickGuiRaster {
         GuiIcon.entries.associateWith { resource("textures/gui/${it.texture}.png").use(ImageIO::read) }
     }
 
-    fun paint(image: BufferedImage, frame: ClickGuiFrame) {
+    fun paint(image: BufferedImage, frame: ClickGuiFrame) = paint(image, frame, null)
+
+    fun paint(image: BufferedImage, frame: ClickGuiFrame, region: GuiRect?) {
         val graphics = image.createGraphics()
         try {
-            graphics.composite = AlphaComposite.Clear
-            graphics.fillRect(0, 0, image.width, image.height)
-            graphics.composite = AlphaComposite.SrcOver
+            if (region == null) {
+                graphics.composite = AlphaComposite.Clear
+                graphics.fillRect(0, 0, image.width, image.height)
+                graphics.composite = AlphaComposite.SrcOver
+            } else graphics.clipRect(region.x, region.y, region.width, region.height)
             graphics.scale(image.width.toDouble() / ClickGuiViewport.WIDTH, image.height.toDouble() / ClickGuiViewport.HEIGHT)
             graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             graphics.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON)
             graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            ClickGuiView.draw(Canvas(graphics), frame.page, frame.values, frame.version, frame.hover, frame.focus,
+            if (region != null) ClickGuiView.repaintPane(Canvas(graphics), frame)
+            else ClickGuiView.draw(Canvas(graphics), frame.page, frame.values, frame.version, frame.hover, frame.focus,
                 frame.notice, frame.warning, frame.picker, frame.scroll)
         } finally {
             graphics.dispose()

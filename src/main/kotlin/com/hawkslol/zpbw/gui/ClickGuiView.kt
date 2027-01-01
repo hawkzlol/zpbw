@@ -1,6 +1,8 @@
 package com.hawkslol.zpbw.gui
 
 import com.hawkslol.zpbw.MovingChainMode
+import com.hawkslol.zpbw.UpdateCheckResult
+import com.hawkslol.zpbw.UpdateCheckStatus
 import com.hawkslol.zpbw.overlay.EtherwarpOptions
 import com.hawkslol.zpbw.overlay.EtherwarpSoundTiming
 import java.awt.Color
@@ -39,6 +41,8 @@ internal object ClickGuiView {
     private data class HelpText(val body: String, val label: String = "")
 
     private val helpMessages = mapOf(
+        GuiAction.BLOCK_OVERLAY to listOf(HelpText("Makes it so that the Overlay also does not render on the excluded blocks (Your exclusions only).")),
+        GuiAction.DEBUG_LOGGING_HELP to listOf(HelpText("Allows ZPBW to continuously capture debug logs, this remains local until you share it.")),
         GuiAction.CHAIN_HELP to listOf(HelpText("The maximum number of Etherwarps you can perform while waiting for earlier ones to be confirmed.")),
         GuiAction.TIMEOUT_HELP to listOf(
             HelpText("How many server ticks to wait for an Etherwarp before attempting to resync."),
@@ -66,6 +70,12 @@ internal object ClickGuiView {
 
         text("ZPBW", 16, 7, 22, PRIMARY, true)
         text("v$version", 22 + textWidth("ZPBW", 22, true), 13, 13, MUTED)
+        if (values.configLoadFailed) {
+            box(GuiRect(CONTENT_LEFT, 10, 17, 17), WARNING, 9)
+            centeredLabel("!", CONTENT_LEFT + 7, 18, 13, PANEL)
+            text("Couldn’t load config/zpbw/config.json", CONTENT_LEFT + 25, 4, 12, WARNING, true)
+            text("Saving paused. Fix or rename the file, then restart Minecraft.", CONTENT_LEFT + 25, 19, 12, PRIMARY)
+        }
         if (hover == GuiAction.CLOSE) box(GuiAction.CLOSE.bounds, HOVER, 5)
         centered("×", GuiAction.CLOSE.bounds, 21, MUTED)
         text("FEATURES", 17, 52, 11, MUTED, true)
@@ -73,6 +83,9 @@ internal object ClickGuiView {
         feature("Blinkwarp", GuiAction.BLINKWARP, page == GuiPage.BLINKWARP, hover)
         feature("NoSneakDelay", GuiAction.NO_SNEAK_DELAY, page == GuiPage.NO_SNEAK_DELAY, hover)
         feature("Sounds", GuiAction.SOUND, page == GuiPage.SOUND || page == GuiPage.SOUND_PICKER, hover)
+
+        feature("Block Exclusions", GuiAction.BLOCKS, page == GuiPage.BLOCKS, hover, size = 12)
+        feature("LCEW", GuiAction.LCEW, page == GuiPage.LCEW, hover)
 
         val general = GuiAction.GENERAL.bounds
         if (page == GuiPage.GENERAL || hover == GuiAction.GENERAL) {
@@ -85,18 +98,54 @@ internal object ClickGuiView {
         when (page) {
             GuiPage.BLINKWARP -> heading("Blinkwarp", "Predict your landing while the server confirms.")
             GuiPage.NO_SNEAK_DELAY -> heading("NoSneakDelay", "Safely send sneak input as early as possible.")
-            GuiPage.GENERAL -> heading("General")
+            GuiPage.LCEW -> heading("Left Click Etherwarp", "Left-click with an Etherwarp item to warp instead of attacking.")
+            GuiPage.GENERAL -> {
+                heading("General")
+                updateBadge(values.updateResult)
+            }
+            GuiPage.BLOCKS -> heading("Block Exclusions", "Blinkwarp will not attempt to warp onto blocks in this section.")
             GuiPage.OVERLAY -> heading("Overlay", "Show the landing target using Blinkwarp’s prediction.")
             GuiPage.SOUND -> heading("Sounds", "Choose a Minecraft sound to play for Etherwarp.")
             GuiPage.COLOR -> heading(picker.color.label, "Choose a color or enter its hex value.")
-            GuiPage.SOUND_PICKER -> heading("Choose sound", "Preview any Minecraft sound before selecting it.")
+            GuiPage.SOUND_PICKER -> if (values.soundUnavailable) {
+                text("Choose sound", CONTENT_LEFT, 47, 24, PRIMARY, true)
+                missingSound(values.overlay.soundId, 79, values.resolvedSoundId == null)
+                divider(92)
+            } else heading("Choose sound", "Preview any Minecraft sound before selecting it.")
         }
         val area = SettingsPane(page, availableActions(page, values, picker))
         val offset = scroll.coerceIn(0, area.limit)
         val helps = area.actions.filter { it.isHelp }
+        paneContents(page, values, hover, focus, picker, area, offset, helps)
+        if (page == GuiPage.BLINKWARP) button("Reset to Optimized Defaults", GuiAction.RESET_BLINKWARP, true, hover)
+        if (notice != null) text(notice, CONTENT_LEFT, 371, 12, if (warning) WARNING else MUTED)
+        button("Copy debug logs", GuiAction.COPY_LOGS, values.allowDebugLogging, hover)
+        if (focus != null && !focus.inPane && !focus.isHelp) outline(focus.bounds, BLUE)
+        val help = hover?.takeIf { it in helps } ?: focus?.takeIf { it in helps }
+            ?: GuiAction.DEBUG_LOGGING_HELP.takeIf { it in helps &&
+                (hover == GuiAction.ALLOW_DEBUG_LOGGING || focus == GuiAction.ALLOW_DEBUG_LOGGING) }
+            ?: GuiAction.BLOCK_OVERLAY.takeIf { page == GuiPage.BLOCKS && (hover == it || focus == it) }
+        if (help != null) {
+            val anchor = if (help.inPane) help.bounds.copy(y = help.bounds.y - offset) else help.bounds
+            if (!help.inPane || (anchor.bottom > area.clip.y && anchor.y < area.clip.bottom)) helpTooltip(anchor, helpMessages.getValue(help))
+        }
+    }
+
+    /** Called with a physical pixel clip inside the opaque panel, preserving the original transform. */
+    fun repaintPane(canvas: ClickGuiCanvas, frame: ClickGuiFrame) = with(canvas) {
+        box(GuiRect(0, 0, ClickGuiViewport.WIDTH, ClickGuiViewport.HEIGHT), PANEL)
+        box(GuiRect(1, 357, 638, 1), LINE)
+        divider(92)
+        val area = SettingsPane(frame.page, availableActions(frame.page, frame.values, frame.picker))
+        paneContents(frame.page, frame.values, frame.hover, frame.focus, frame.picker, area,
+            frame.scroll.coerceIn(0, area.limit), area.actions.filter { it.isHelp })
+    }
+
+    private fun ClickGuiCanvas.paneContents(page: GuiPage, values: ClickGuiValues, hover: GuiAction?, focus: GuiAction?,
+                                             picker: GuiPicker, area: SettingsPane, offset: Int, helps: List<GuiAction>) {
         pane(area.clip, offset) {
             settings(page, values, hover, picker)
-            if (focus?.inPane == true && focus != GuiAction.SOUND_SEARCH && focus != GuiAction.COLOR_HEX && !focus.isHelp)
+            if (focus?.inPane == true && !focus.isEditor && !focus.isHelp)
                 outline(focus.bounds, BLUE)
             for (help in helps.filter { it.inPane }) helpBadge(help.bounds, hover == help || focus == help)
         }
@@ -104,15 +153,6 @@ internal object ClickGuiView {
         if (area.limit > 0) {
             box(area.track.inset(3), LINE, 2)
             box(area.thumb(offset), MUTED, 2)
-        }
-        if (page == GuiPage.BLINKWARP) button("Reset to Optimized Defaults", GuiAction.RESET_BLINKWARP, true, hover)
-        if (notice != null) text(notice, CONTENT_LEFT, 371, 12, if (warning) WARNING else MUTED)
-        button("Copy debug logs", GuiAction.COPY_LOGS, true, hover)
-        if (focus != null && !focus.inPane && !focus.isHelp) outline(focus.bounds, BLUE)
-        val help = hover?.takeIf { it in helps } ?: focus?.takeIf { it in helps }
-        if (help != null) {
-            val anchor = if (help.inPane) help.bounds.copy(y = help.bounds.y - offset) else help.bounds
-            if (!help.inPane || (anchor.bottom > area.clip.y && anchor.y < area.clip.bottom)) helpTooltip(anchor, helpMessages.getValue(help))
         }
     }
 
@@ -135,6 +175,9 @@ internal object ClickGuiView {
             GuiPage.NO_SNEAK_DELAY -> {
                 toggle(values.noSneakDelay, hover == GuiAction.TOGGLE)
             }
+            GuiPage.LCEW -> {
+                toggle(values.leftClickEtherwarp, hover == GuiAction.TOGGLE)
+            }
             GuiPage.GENERAL -> {
                 chatSwitch("Reduced Chat Logs", "Show a short message only when the destination differs.",
                     GuiAction.REDUCE_CHAT, values.reducedChatLogs, hover)
@@ -144,6 +187,8 @@ internal object ClickGuiView {
                     GuiAction.RESTRICT_LOCATIONS, values.disableInRestrictedLocations, hover)
                 chatSwitch("Outbound Prediction (Experimental)", "Uses outbound aim and last-sent position for the first warp.",
                     GuiAction.OUTBOUND_PREDICTION, values.outboundPrediction, hover)
+                chatSwitch("Allow Debug Logging", "Keep recent events in memory for troubleshooting.",
+                    GuiAction.ALLOW_DEBUG_LOGGING, values.allowDebugLogging, hover)
                 button("GitHub", GuiAction.GITHUB, true, hover)
                 button("Report Issues", GuiAction.GITHUB_ISSUES, true, hover)
                 val credit = "ZPBW, made with"
@@ -156,10 +201,11 @@ internal object ClickGuiView {
                 icon(GuiIcon.HEART, GuiRect(heartX, centerY - 6, 12, 12))
                 centeredLabel(author, authorX, centerY, 12, MUTED, strong = false)
             }
+            GuiPage.BLOCKS -> blocks(values, picker.blocks, hover)
             GuiPage.OVERLAY -> overlay(values.overlay, hover)
-            GuiPage.SOUND -> sound(values.overlay, picker, hover)
+            GuiPage.SOUND -> sound(values, picker, hover)
             GuiPage.COLOR -> colorEditor(picker, hover)
-            GuiPage.SOUND_PICKER -> soundPicker(values.overlay.soundId, picker, hover)
+            GuiPage.SOUND_PICKER -> soundPicker(values, picker, hover)
         }
     }
 
@@ -184,15 +230,39 @@ internal object ClickGuiView {
         overlaySwitch("Full Block", GuiAction.FULL_BLOCK, options.fullBlock, hover, "Draw a full cube instead of the block’s outline shape.")
     }
 
-    private fun ClickGuiCanvas.sound(options: EtherwarpOptions, picker: GuiPicker, hover: GuiAction?) {
+    private fun ClickGuiCanvas.missingSound(id: String, centerY: Int, noFallback: Boolean = false) {
+        val status = if (noFallback) "Unavailable · No fallback" else "Unavailable"
+        val width = textWidth(status, 12, true) + 18
+        val name = fit(id, 624 - CONTENT_LEFT - width - 10)
+        centeredLabel(name, CONTENT_LEFT, centerY, 14, PRIMARY)
+        val x = CONTENT_LEFT + textWidth(name, 14, true) + 10
+        box(GuiRect(x, centerY - 9, width, 18), 0xFF493B34.toInt(), 9)
+        centeredLabel(status, x + 9, centerY, 12, WARNING)
+    }
+
+    private fun ClickGuiCanvas.sound(values: ClickGuiValues, picker: GuiPicker, hover: GuiAction?) {
+        val options = values.overlay
+        val resolved = values.resolvedSoundId
         overlaySwitch("Custom Sound", GuiAction.SOUND_TOGGLE, options.customSound, hover)
         rowLabel("Play Sound on", GuiAction.SOUND_TIMING)
         button("${options.soundTiming.label}  ›", GuiAction.SOUND_TIMING, true, hover)
         text(if (options.soundTiming == EtherwarpSoundTiming.BLINKWARP) "Play immediately when Blinkwarp predicts a landing."
             else "Play when the server’s Etherwarp sound arrives.", CONTENT_LEFT, 170, 13, MUTED)
-        centeredLabel(fit(options.soundId, 443), CONTENT_LEFT, 201, 14, PRIMARY)
+        if (values.soundUnavailable) {
+            missingSound(options.soundId, 201)
+            val x = GuiAction.PREVIEW_SOUND.bounds.right + 12
+            box(GuiRect(x, 222, 1, 17), LINE)
+            if (resolved == null) {
+                centeredLabel("No fallback available", x + 12, 230, 13, MUTED)
+            } else {
+                centeredLabel("Fallback", x + 12, 230, 13, MUTED)
+                centeredLabel(resolved.removePrefix("minecraft:"), x + 20 + textWidth("Fallback", 13, true),
+                    230, 13, BLUE)
+            }
+        } else centeredLabel(fit(options.soundId, 443), CONTENT_LEFT, 201, 14, PRIMARY)
         button("Choose sound", GuiAction.PICK_SOUND, true, hover)
-        button(if (picker.previewSound == options.soundId) "Stop" else "Preview", GuiAction.PREVIEW_SOUND, true, hover)
+        val playing = resolved != null && picker.previewSound == resolved
+        button(if (playing) "Stop" else "Preview", GuiAction.PREVIEW_SOUND, resolved != null, hover)
         divider(250)
         soundAdjustment("Volume", GuiAction.SOUND_VOLUME, options.soundVolume, options.soundVolume / 2.0)
         soundAdjustment("Pitch", GuiAction.SOUND_PITCH, options.soundPitch, (options.soundPitch - 0.1) / 1.9)
@@ -266,15 +336,23 @@ internal object ClickGuiView {
         if (!picker.hexValid) text("Use 6 or 8 hex digits.", field.x, 285, 13, WARNING)
     }
 
-    private fun ClickGuiCanvas.soundPicker(selected: String, picker: GuiPicker, hover: GuiAction?) {
+    private fun ClickGuiCanvas.soundPicker(values: ClickGuiValues, picker: GuiPicker, hover: GuiAction?) {
         soundSearchField(picker, hover)
-        if (picker.sounds.isEmpty()) text("No matching sounds.", CONTENT_LEFT, 142, 14, MUTED)
+        if (picker.sounds.isEmpty()) {
+            val emptyCatalog = picker.search.isBlank() && values.resolvedSoundId == null
+            text(if (emptyCatalog) "No sounds available." else "No matching sounds.", CONTENT_LEFT, 142, 14, MUTED)
+        }
         for ((index, id) in picker.sounds.withIndex()) {
             val action = soundRows[index]
             val rect = action.bounds
+            val selected = !values.soundUnavailable && id == values.overlay.soundId
+            val fallback = values.soundUnavailable && id == values.resolvedSoundId
             box(rect, BORDER, 5)
-            box(rect.inset(1), if (id == selected) SELECTED else if (hover == action) HOVER else FIELD, 4)
-            centeredLabel(fit(id.removePrefix("minecraft:"), rect.width - 20), rect.x + 10, rect.y + rect.height / 2, 14, PRIMARY)
+            box(rect.inset(1), if (selected) SELECTED else if (hover == action) HOVER else FIELD, 4)
+            val center = rect.y + rect.height / 2
+            val tagWidth = if (fallback) textWidth("Fallback", 12, true) + 10 else 0
+            centeredLabel(fit(id.removePrefix("minecraft:"), rect.width - 20 - tagWidth), rect.x + 10, center, 14, PRIMARY)
+            if (fallback) centeredLabel("Fallback", rect.right - tagWidth, center, 12, BLUE)
             button(if (picker.previewSound == id) "Stop" else "Preview", soundPreviews[index], true, hover)
         }
         val next = GuiAction.SOUND_NEXT.bounds
@@ -284,28 +362,89 @@ internal object ClickGuiView {
         button("Back", GuiAction.BACK, true, hover)
     }
 
-    private fun ClickGuiCanvas.soundSearchField(picker: GuiPicker, hover: GuiAction?) {
-        val field = GuiAction.SOUND_SEARCH.bounds
-        val active = picker.searchCursor != null
+    private fun ClickGuiCanvas.blocks(values: ClickGuiValues, window: BlockWindow, hover: GuiAction?) {
+        val options = values.blockExclusions
+        searchField(GuiAction.BLOCK_SEARCH, window.query, window.cursor, window.selection, "Search blocks…", hover)
+        if (window.query.isNotEmpty()) {
+            if (hover == GuiAction.BLOCK_CLEAR) box(GuiAction.BLOCK_CLEAR.bounds, HOVER, 5)
+            centered("×", GuiAction.BLOCK_CLEAR.bounds, 18, MUTED)
+        }
+        val overlay = GuiAction.BLOCK_OVERLAY.bounds
+        val centerY = overlay.y + overlay.height / 2
+        val toggle = GuiRect(overlay.right - 46, centerY - 10, 46, 20)
+        val label = "Hide on overlay"
+        val labelX = overlay.x + (toggle.x - overlay.x - textWidth(label, 14, true)) / 2
+        centeredLabel(label, labelX, centerY, 14, PRIMARY, centerOnCapHeight = true)
+        switch(toggle, options.hideOnOverlay, hover == GuiAction.BLOCK_OVERLAY)
+        for ((slot, action) in blockRows.withIndex()) {
+            val line = window.at(slot) ?: break
+            val rect = blockRowBounds[slot]
+            val y = rect.y + rect.height / 2
+            val entry = line.entry
+            if (entry == null) {
+                if (line.count == null) {
+                    centeredLabel(line.title, CONTENT_LEFT + 9, y, 13, MUTED, strong = false)
+                } else {
+                    centeredLabel(line.title, CONTENT_LEFT, y, 14, BLUE)
+                    val x = CONTENT_LEFT + textWidth(line.title, 14, true) + 9
+                    val badge = GuiRect(x, y - 8, textWidth(line.count.toString(), 11, true) + 14, 16)
+                    box(badge, SELECTED, 8)
+                    centered(line.count.toString(), badge, 11, PRIMARY)
+                    box(GuiRect(badge.right + 10, y, 624 - badge.right - 10, 1), LINE)
+                }
+                continue
+            }
+            val active = entry.active(options)
+            val remove = blockRemovals[slot]
+            box(rect, if (hover == action || hover == remove) HOVER else FIELD, 5)
+            box(GuiRect(rect.x + 5, y - 11, 22, 22), PANEL, 4)
+            if (entry.icon == null)
+                centered(entry.label.take(1).uppercase(), GuiRect(rect.x + 5, y - 11, 22, 22), 13, MUTED)
+            centeredLabel(fit(line.title, 288), rect.x + 35, y, 14, if (active == false) MUTED else PRIMARY)
+            if (active == null) {
+                centered("+  Add", action.bounds, 14, BLUE)
+            } else {
+                if (entry.mixed(options)) centeredLabel("Mixed", 485, y, 12, WARNING)
+                else if (entry.bundled && window.query.isNotBlank()) centeredLabel("Bundled", 510, y, 12, MUTED)
+                switch(action.bounds, active, hover == action)
+                if (!entry.bundled) {
+                    if (hover == remove) box(remove.bounds, SELECTED, 5)
+                    box(GuiRect(remove.bounds.x + 7, y - 1, 12, 2), if (hover == remove) WARNING else MUTED, 1)
+                }
+            }
+        }
+        if (window.limit > 0) {
+            box(BlockWindow.track.inset(4), LINE, 1)
+            box(window.thumb(), MUTED, 3)
+        }
+    }
+
+    private fun ClickGuiCanvas.soundSearchField(picker: GuiPicker, hover: GuiAction?) =
+        searchField(GuiAction.SOUND_SEARCH, picker.search, picker.searchCursor, picker.searchSelection, "Search sounds…", hover)
+
+    private fun ClickGuiCanvas.searchField(action: GuiAction, query: String, cursor: Int?, selected: Int?,
+                                           placeholder: String, hover: GuiAction?) {
+        val field = action.bounds
+        val active = cursor != null
         box(field, if (active) BLUE else BORDER, 6)
-        box(field.inset(1), if (hover == GuiAction.SOUND_SEARCH) FIELD else PANEL, 5)
+        box(field.inset(1), if (hover == action) FIELD else PANEL, 5)
         val x = field.x + 10
         val y = field.y + 5
-        val width = field.width - 20
-        val caret = (picker.searchCursor ?: 0).coerceIn(0, picker.search.length)
+        val width = field.right - x - 10
+        val caret = (cursor ?: 0).coerceIn(0, query.length)
         var first = 0
-        while (first < caret && textWidth(picker.search.substring(first, caret), 14, true) >= width) first++
-        var end = picker.search.length
-        while (end > caret && textWidth(picker.search.substring(first, end), 14, true) >= width) end--
-        fun position(index: Int) = x + textWidth(picker.search.substring(first, index.coerceIn(first, end)), 14, true)
+        while (first < caret && textWidth(query.substring(first, caret), 14, true) >= width) first++
+        var end = query.length
+        while (end > caret && textWidth(query.substring(first, end), 14, true) >= width) end--
+        fun position(index: Int) = x + textWidth(query.substring(first, index.coerceIn(first, end)), 14, true)
         val caretX = position(caret)
-        val selection = picker.searchSelection
+        val selection = selected
         if (active && selection != null && position(selection) != caretX) {
             val other = position(selection)
             box(GuiRect(minOf(caretX, other), y, kotlin.math.abs(caretX - other), 16), SELECTED, 2)
         }
-        val empty = picker.search.isEmpty()
-        val label = if (empty) "Search sounds…" else picker.search.substring(first, end)
+        val empty = query.isEmpty()
+        val label = if (empty) placeholder else query.substring(first, end)
         centeredLabel(label, x + if (empty && active) 4 else 0, field.y + field.height / 2, 14,
             if (empty) MUTED else PRIMARY, strong = !empty)
         if (active) box(GuiRect(caretX, y + 2, 1, 13), BLUE)
@@ -355,6 +494,31 @@ internal object ClickGuiView {
             box(GuiRect(area.x + x, area.y + y, minOf(5, area.width - x), minOf(5, area.height - y)),
                 if ((x / 5 + y / 5) % 2 == 0) MUTED else LINE)
         }
+    }
+
+    internal fun updateLabel(result: UpdateCheckResult?): String = when (result?.status) {
+        null -> "Checking for updates…"
+        UpdateCheckStatus.AVAILABLE -> "Update available · v${result.version}"
+        UpdateCheckStatus.CURRENT -> "Up to date"
+        UpdateCheckStatus.NO_RELEASE, UpdateCheckStatus.IGNORED_RELEASE,
+        UpdateCheckStatus.NO_COMPATIBLE_ASSETS -> "No compatible release"
+        UpdateCheckStatus.INVALID_VERSION, UpdateCheckStatus.INVALID_RESPONSE, UpdateCheckStatus.TOO_LARGE,
+        UpdateCheckStatus.HTTP_ERROR, UpdateCheckStatus.NETWORK_ERROR -> "Update check failed"
+    }
+
+    private fun ClickGuiCanvas.updateBadge(result: UpdateCheckResult?) {
+        val color = when (result?.status) {
+            null -> MUTED
+            UpdateCheckStatus.AVAILABLE -> BLUE
+            UpdateCheckStatus.CURRENT -> 0xFF99E2C2.toInt()
+            else -> WARNING
+        }
+        val label = fit(updateLabel(result), 310)
+        val width = textWidth(label, 14, true) + 31
+        val x = 624 - width
+        box(GuiRect(x, 49, width, 24), FIELD, 12)
+        box(GuiRect(x + 9, 58, 6, 6), color, 3)
+        centeredLabel(label, x + 21, 61, 14, color)
     }
 
     private fun ClickGuiCanvas.heading(title: String, summary: String? = null) {
@@ -444,6 +608,8 @@ internal object ClickGuiView {
         val x = minOf(anchor.right + 7, 624 - width)
         val y = when {
             anchor == GuiAction.NSD_HELP.bounds -> anchor.bottom + 4
+            anchor == GuiAction.BLOCK_OVERLAY.bounds -> anchor.bottom + 6
+            anchor == GuiAction.DEBUG_LOGGING_HELP.bounds -> anchor.y - height - 6
             anchor.y + height <= 357 -> anchor.y
             else -> anchor.y - height - 6
         }
@@ -473,7 +639,8 @@ internal object ClickGuiView {
         if (buttonIcon != null) {
             val start = rect.x + (rect.width - 20 - textWidth(label, 14, true)) / 2
             icon(buttonIcon, GuiRect(start, rect.y + 6, 14, 14))
-            centeredLabel(label, start + 20, rect.y + rect.height / 2, 14, PRIMARY)
+            if (!enabled) box(GuiRect(start, rect.y + 6, 14, 14), 0x90202C3A.toInt())
+            centeredLabel(label, start + 20, rect.y + rect.height / 2, 14, if (enabled) PRIMARY else DISABLED)
         } else {
             val link = action == GuiAction.GITHUB || action == GuiAction.GITHUB_ISSUES
             val size = if (action in listOf(GuiAction.CHAIN_UP, GuiAction.CHAIN_DOWN, GuiAction.TIMEOUT_UP, GuiAction.TIMEOUT_DOWN)) 18 else 14

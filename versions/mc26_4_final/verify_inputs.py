@@ -1,6 +1,7 @@
 """Fail closed on native source ownership and final26.4 compile/archive identity."""
 import hashlib
 import json
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 from source_routes import ROOT, routes
@@ -12,22 +13,30 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify():
+CLIENT_SHA1 = '4c2bf9e253762186ec9d85a4583ace96caa2a82e'
+
+
+def official_client(gradle_home):
+    official = regular(gradle_home / 'caches/fabric-loom/26.4/minecraft-client.jar')
+    with official.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha1').hexdigest() != CLIENT_SHA1:
+            raise ValueError('Official final26.4 client hash mismatch')
+    return official
+
+
+def verify(gradle_home):
     lane = Path(__file__).resolve().parent
     expected = json.loads((lane / "native-archive.json").read_bytes())
     merged_module = "net.minecraft:minecraft-merged-11758013b2:26.4"
     merged_path = (lane / ".gradle/loom-cache/minecraftMaven/net/minecraft"
                    / "minecraft-merged-11758013b2/26.4" / expected["name"])
-    report = json.loads((lane / "build/resolved-inputs.json").read_bytes())
+    resolved = (lane / "build/resolved-inputs.json").read_bytes()
+    report = json.loads(resolved)
     if set(report) != {"compileClasspath", "runtimeClasspath", "testCompileClasspath", "testRuntimeClasspath"}:
         raise ValueError("Incomplete resolved configuration inventory")
     inventories = {}
     game_paths = set()
-    game_cache = Path.home() / '.gradle/caches/fabric-loom/26.4'
-    official = regular(game_cache / 'minecraft-client.jar')
-    with official.open('rb') as stream:
-        if hashlib.file_digest(stream, 'sha1').hexdigest() != '4c2bf9e253762186ec9d85a4583ace96caa2a82e':
-            raise ValueError('Official final26.4 client hash mismatch')
+    official = official_client(gradle_home)
     for name, entries in report.items():
         classes = []
         owners = {n: [] for n in NATIVE_CLASSES}
@@ -73,13 +82,15 @@ def verify():
     expected_files = {"kotlin/com/hawkslol/zpbw/nativebridge/NativeIdentity.kt"}
     if actual != expected_files:
         raise ValueError("Unexpected or missing final26.4 native implementation")
-    output = {"sources": selected, "classpaths": inventories,
+    output = {"sources": selected, "classpaths": inventories, "resolvedInputsSha256": hashlib.sha256(resolved).hexdigest(),
               "officialClient": {"path": str(official), "sha256": digest(official),
-                                 "sha1": '4c2bf9e253762186ec9d85a4583ace96caa2a82e'},
+                                 "sha1": CLIENT_SHA1},
               "processedArchive": expected}
     (lane / "build/verified-inputs.json").write_text(json.dumps(output, indent=2) + "\n")
     print(f"Verified final26.4 native archive and {len(selected)} selected sources/resources")
 
 
 if __name__ == "__main__":
-    verify()
+    if len(sys.argv) != 2:
+        raise SystemExit("Expected the Gradle user home directory")
+    verify(Path(sys.argv[1]))

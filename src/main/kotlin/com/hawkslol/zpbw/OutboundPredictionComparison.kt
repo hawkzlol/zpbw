@@ -9,7 +9,13 @@ internal data class OutboundPredictionComparison(
     val localRay: EtherwarpRotationPrediction?, val sentRay: EtherwarpRotationPrediction?
 ) {
     val selected get() = sentRay?.takeIf { it.succeeded && it.landingFeetPosition != null }
-    val selection get() = if (selected != null) "sent_origin" else "prepared_fallback"
+    // Never fall back to a prepared prediction when the outgoing target is excluded.
+    val excluded get() = sentRay?.excluded == true || (selected == null && localRay?.excluded == true)
+    val selection get() = when {
+        excluded -> "excluded"
+        selected != null -> "sent_origin"
+        else -> "prepared_fallback"
+    }
 
     fun result(actual: Vec3, landingOffset: Double): String {
         fun error(ray: EtherwarpRotationPrediction?) = ray?.takeIf { it.succeeded }

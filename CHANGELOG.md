@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.7 — 2027-01-01
+
+- General now shows update availability even when chat notifications are muted.
+- Successful Windows and Linux CI jobs retain downloadable verification reports for both Minecraft versions.
+- Fixed a missed sword hit after Etherwarp when the previous hit's durability update arrived during the warp. Switching weapons still cancels the pending attack.
+- Added optional Left Click Etherwarp (LCEW) below Block Exclusions. Left-click once to use a merged AOTE, merged AOTV or Etherwarp Conduit.
+- Sounds now shows your saved choice even when unavailable, labels the fallback and disables Preview when neither sound is available.
+- Log exports now tell you separately whether the clipboard and report file were updated.
+- Both builds use one product version. The 26.4 build respects custom Gradle caches and archives its test and verification reports.
+- The settings menu warns when a config cannot load. Saving pauses to protect your preferences.
+- Fixed repeated writes at slider limits and cleared stale save warnings after a successful retry.
+- Reduced settings menu redraws and texture transfers while dragging controls and scrolling.
+- Kept Unicode characters intact at debug report cutoffs and clarified how to attach logs to bug reports.
+- Added Block Exclusions with live block search, custom and bundled switches, and an overlay preference.
+- Added Allow Debug Logging and disabled the Copy debug logs button when capture is off.
+- Protected near-limit settings files from unreadable saves.
+
+**Known issue.** With the AutoStep Talisman enabled, releasing sneak immediately after a Blinkwarp may cause lagback.
+
 ## 1.0.6 — 2026-12-15
 
 - Added Minecraft **26.4** support, kept **26.3**, and dropped **26.2** support.

@@ -1,5 +1,6 @@
 package com.hawkslol.zpbw
 
+import com.hawkslol.zpbw.geometry.BlockExclusions
 import com.hawkslol.zpbw.overlay.EtherwarpOptions
 import com.hawkslol.zpbw.overlay.EtherwarpSoundTiming
 import com.hawkslol.zpbw.overlay.OverlayShape
@@ -19,6 +20,8 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
+
+private const val MAX_CONFIG_BYTES = 65_536
 
 enum class MovingChainMode(val key: String, val label: String) {
     PREFER_NO_LAGBACK("prefer_no_lagback", "Prefer No Lagback"),
@@ -41,7 +44,10 @@ data class ZpbwSettings(val enabled: Boolean = false, val noSneakDelay: Boolean 
                         val etherwarpOverlay: EtherwarpOptions = EtherwarpOptions(),
                         val smoothLandings: Boolean = false, val outboundPrediction: Boolean = true,
                         val movingChains: MovingChainMode = MovingChainMode.PREFER_NO_LAGBACK,
-                        val cameraInterpolation: Boolean = false) {
+                        val cameraInterpolation: Boolean = false,
+                        val allowDebugLogging: Boolean = true,
+                        val blockExclusions: BlockExclusions = BlockExclusions.DEFAULT,
+                        val leftClickEtherwarp: Boolean = false) {
     init { require(timeoutTicks in 2..20); require(chainMax in 1..5) }
 }
 
@@ -54,6 +60,9 @@ class ZpbwSettingsStore(private val directory: Path,
                             Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
                         }) {
     val path: Path = directory.resolve("config.json")
+    internal var loadFailed = false
+        private set
+    private var lastSaved: ZpbwSettings? = null
     private val gson = GsonBuilder().setPrettyPrinting().create()
     private val retiredOptions = listOf("fast", "intentionalFailure", "experimentalPredictions",
         "experimentalRepairs", "hotbarRecovery", "interruptedReplayRecovery", "landingMomentum")
@@ -61,16 +70,27 @@ class ZpbwSettingsStore(private val directory: Path,
     private fun existing(dir: Path = directory): ConfigDocument {
         val file = dir.resolve("config.json")
         require(!Files.isSymbolicLink(dir) && !Files.isSymbolicLink(file)) { "Linked ZPBW config is not supported" }
-        if (!Files.exists(file, NOFOLLOW_LINKS)) return ConfigDocument(JsonObject())
-        require(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) <= 65_536) { "Invalid ZPBW config file" }
-        val original = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readNBytes(65_537) }
-        require(original.size <= 65_536) { "Invalid ZPBW config file" }
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return ConfigDocument(JsonObject())
+        require(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) <= MAX_CONFIG_BYTES) { "Invalid ZPBW config file" }
+        val original = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readNBytes(MAX_CONFIG_BYTES + 1) }
+        require(original.size <= MAX_CONFIG_BYTES) { "Invalid ZPBW config file" }
         val root = InputStreamReader(ByteArrayInputStream(original), UTF_8.newDecoder()).use { JsonParser.parseReader(it) }
         require(root.isJsonObject) { "ZPBW config must be an object" }
         return ConfigDocument(root.asJsonObject, original)
     }
     fun load(): ZpbwSettings = loadWithResult().settings
     fun loadWithResult(): ZpbwSettingsLoadResult {
+        // A later unlock or external repair cannot make fallback values safe to write.
+        // Resume only once the typed preferences have actually loaded.
+        loadFailed = true
+        lastSaved = null
+        val result = readSettings()
+        loadFailed = false
+        if (!result.normalizationPending) lastSaved = result.settings
+        return result
+    }
+
+    private fun readSettings(): ZpbwSettingsLoadResult {
         val document = existing()
         val hasConfig = document.original != null
         val root = document.root
@@ -116,7 +136,8 @@ class ZpbwSettingsStore(private val directory: Path,
             disableInRestrictedLocations = option("disableInRestrictedLocations", true),
             etherwarpOverlay = readOverlay(root), smoothLandings = option("smoothLandings"),
             outboundPrediction = option("outboundPrediction", true), movingChains = MovingChainMode.fromSaved(movingKey),
-            cameraInterpolation = option("cameraInterpolation"))
+            cameraInterpolation = option("cameraInterpolation"), allowDebugLogging = option("allowDebugLogging", true),
+            blockExclusions = readExclusions(root), leftClickEtherwarp = option("leftClickEtherwarp"))
         if (hasConfig && (!root.has("firstInstall") || root.get("timeoutTicks")?.asInt != ticks ||
                 root.get("chainMax")?.toString() != chainMax.toString() ||
                 (root.has("movingChains") && movingKey != settings.movingChains.key) || retiredOptions.any(root::has))) {
@@ -130,9 +151,21 @@ class ZpbwSettingsStore(private val directory: Path,
         }
         return ZpbwSettingsLoadResult(settings, diagnostics = diagnostics)
     }
-    fun save(settings: ZpbwSettings) = write(settings, existing().root, strict = false)
+    fun save(settings: ZpbwSettings) = save(settings, strict = false)
     /** Commit explicit settings changes only when atomic replacement succeeds. */
-    fun saveStrict(settings: ZpbwSettings) = write(settings, existing().root, strict = true)
+    fun saveStrict(settings: ZpbwSettings) = save(settings, strict = true)
+
+    /** Compare the complete snapshot, including any earlier edit still waiting for a successful save. */
+    internal fun saveStrictIfChanged(settings: ZpbwSettings) {
+        if (settings != lastSaved) saveStrict(settings)
+    }
+
+    private fun save(settings: ZpbwSettings, strict: Boolean) {
+        check(!loadFailed) { "ZPBW settings must load before saving can resume" }
+        write(settings, existing().root, strict)
+        lastSaved = settings
+    }
+
     private fun preserveMigrationOriginal(original: ByteArray) {
         val backups = directory.resolve("backups")
         require(!Files.isSymbolicLink(backups)) { "Linked ZPBW backups are not supported" }
@@ -142,8 +175,8 @@ class ZpbwSettingsStore(private val directory: Path,
         val backup = backups.resolve("config-pre-chainmax-1.0.3-$digest.json")
         fun validateBackup() {
             require(!Files.isSymbolicLink(backup) && Files.isRegularFile(backup, NOFOLLOW_LINKS) &&
-                Files.size(backup) <= 65_536) { "Invalid ZPBW migration backup" }
-            val saved = Files.newInputStream(backup, NOFOLLOW_LINKS).use { it.readNBytes(65_537) }
+                Files.size(backup) <= MAX_CONFIG_BYTES) { "Invalid ZPBW migration backup" }
+            val saved = Files.newInputStream(backup, NOFOLLOW_LINKS).use { it.readNBytes(MAX_CONFIG_BYTES + 1) }
             require(saved.contentEquals(original)) { "ZPBW migration backup differs from original" }
         }
         if (Files.exists(backup, NOFOLLOW_LINKS)) {
@@ -175,17 +208,49 @@ class ZpbwSettingsStore(private val directory: Path,
         root.addProperty("cameraInterpolation", settings.cameraInterpolation)
         root.addProperty("outboundPrediction", settings.outboundPrediction)
         root.addProperty("movingChains", settings.movingChains.key)
+        root.addProperty("allowDebugLogging", settings.allowDebugLogging)
+        root.addProperty("leftClickEtherwarp", settings.leftClickEtherwarp)
+        val exclusions = settings.blockExclusions
+        if (exclusions != BlockExclusions.DEFAULT || root.has("blockExclusions")) {
+            val section = root.getAsJsonObject("blockExclusions") ?: JsonObject()
+            section.add("custom", gson.toJsonTree(exclusions.custom))
+            section.add("allowedBundled", gson.toJsonTree(exclusions.allowedBundled))
+            section.addProperty("hideOnOverlay", exclusions.hideOnOverlay)
+            root.add("blockExclusions", section)
+        }
         writeOverlay(root, settings.etherwarpOverlay)
         Files.createDirectories(directory)
         val temporary = Files.createTempFile(directory, "zpbw-config-", ".tmp")
         try {
-            Files.newBufferedWriter(temporary).use { gson.toJson(root, it) }
+            Files.newBufferedWriter(temporary, UTF_8).use { gson.toJson(root, it) }
+            // Preserve unknown fields even when indentation alone would exceed the read limit.
+            if (Files.size(temporary) > MAX_CONFIG_BYTES) {
+                Files.newBufferedWriter(temporary, UTF_8).use { GsonBuilder().create().toJson(root, it) }
+                require(Files.size(temporary) <= MAX_CONFIG_BYTES) { "ZPBW config would exceed 64 KiB" }
+            }
             try { atomicReplace(temporary, path) }
             catch (failure: AtomicMoveNotSupportedException) {
                 if (strict) throw failure
                 Files.move(temporary, path, REPLACE_EXISTING)
             }
         } finally { Files.deleteIfExists(temporary) }
+    }
+
+    private fun readExclusions(root: JsonObject): BlockExclusions {
+        val section = root.getAsJsonObject("blockExclusions") ?: return BlockExclusions.DEFAULT
+        val custom = section.getAsJsonObject("custom")?.entrySet()?.associate { (id, value) ->
+            require(value.isJsonPrimitive && value.asJsonPrimitive.isBoolean)
+            id to value.asBoolean
+        }.orEmpty()
+        val allowed = section.getAsJsonArray("allowedBundled")?.mapTo(linkedSetOf()) {
+            require(it.isJsonPrimitive && it.asJsonPrimitive.isString)
+            it.asString
+        }.orEmpty()
+        val hide = section.get("hideOnOverlay")?.let {
+            require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean)
+            it.asBoolean
+        } ?: true
+        return BlockExclusions(custom, allowed, hide)
     }
 
     private fun readOverlay(root: JsonObject): EtherwarpOptions {

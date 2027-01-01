@@ -12,6 +12,17 @@ class OutboundPredictionTest {
     private fun ray(x: Double, valid: Boolean = true) =
         EtherwarpRotationPrediction(valid, BlockPos(x.toInt(), 99, 0), Vec3(x, 100.0, 0.5), emptyList())
 
+    @Test fun exclusionsDeclineFallbackButStillAllowAValidSentOrigin() {
+        val excluded = EtherwarpRotationPrediction(false, null, null, emptyList(), excluded = true)
+        fun compare(local: EtherwarpRotationPrediction?, sent: EtherwarpRotationPrediction?) =
+            OutboundPredictionComparison(Vec3.ZERO, Vec3.ZERO, 0f, 0f, local, sent)
+        assertTrue(compare(ray(1.0), excluded).excluded)
+        assertTrue(compare(excluded, null).excluded)
+        assertTrue(compare(excluded, ray(1.0, false)).excluded)
+        assertFalse(compare(excluded, ray(1.0)).excluded)
+        assertFalse(compare(ray(1.0), ray(2.0, false)).excluded)
+    }
+
     @Test fun sentOriginWinsEvenWhenLocalRayHasAnotherDestination() {
         val local = ray(2.5)
         val sent = ray(3.5)
